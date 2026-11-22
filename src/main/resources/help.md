@@ -73,7 +73,9 @@ control 用户可以临时禁言某人（`/control` 面板的「禁言」卡片�
 | `/control/unban?name=` | control | 撤销对某张图片的封禁（`name` 为 `<sha256>.<ext>`）；只从黑名单移除，**已删的图片与消息不会恢复** |
 | `/log` | — | 最近日志文本 |
 | `/userList` | — | 用户列表 JSON |
-| `/start`、`/exit` | control | 切换 `Control.state`（只影响 auth 放行逻辑，不停服） |
+| `/start`、`/exit` | control | 切换 `Control.state`（只影响 auth 放行逻辑，不停服）；`/exit` 后普通用户的页面每 20 秒轮询 `/serverStatus`，看到关服就自动跳到 `/block`，control 用户不受影响 |
+| `/serverStatus` | — | 服务器开关状态 `{"up":true\|false}`（`no-store`，永远可达）。全站页面靠它感知 `/exit`，control 用户恒回 `true`（否则会被自己踢出控制面板） |
+| `/block` | — | 关服后普通用户被跳转到的提示页 |
 | `/openVideo`、`/closeVideo` | control | 手动打开 / 手动关闭视频模块（**手动状态优先于课表**，非正课也能关；只到下次上下课切换为止） |
 | `/autoVideo` | control | 清掉手动覆盖，回到跟随课表判定 |
 | `/addUser?ip=&username=` | control | 添加白名单用户（用户名不能含 `-` 与控制字符） |

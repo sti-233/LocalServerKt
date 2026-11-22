@@ -29,6 +29,14 @@ object Control {
         remoteAddress.startsWith("192.168.3.") ||
         remoteAddress.startsWith("127.0.0.1")
 
+    /**
+     * 供 [serverStatusRoute] 判断 control 豁免。
+     *
+     * 抽成 var 只为测试可替换：测试宿主的 remoteAddress 固定，没法在路由层模拟
+     * control 网段的来源 IP（与 VideoGate.isControl 同一套路）。
+     */
+    internal var isControl: (String) -> Boolean = { allowed(it) }
+
     fun Route.controlRoute() {
         log()
         control()
@@ -39,10 +47,30 @@ object Control {
         help()
         myIp()
         block()
+        serverStatusRoute()
         page()
         status()
         report()
         mute()
+    }
+
+    /**
+     * 供前端守卫轮询的服务器开关状态：`{"up":true|false}`。
+     *
+     * 必须**免鉴权且永远可达**：[state] 变 false 时 auth 的 skipWhen 会把普通用户的
+     * 请求挡掉，如果这个端点也挂 auth，已经开着页面的用户连"服务器关了"都读不到，
+     * 就没法自动跳走（这正是 /videoStatus 永远可达的原因）。
+     *
+     * control 用户恒回 true：按了 /exit 的人要能继续待在控制面板点 /start 把服务开回来，
+     * 否则自己把自己锁在外面。与 VideoGate.availableTo 对 control 的豁免一致。
+     */
+    private fun Route.serverStatusRoute() = get("/serverStatus") {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        val up = isControl(call.request.local.remoteAddress) || state
+        call.respondText(
+            text = """{"up":$up}""",
+            contentType = ContentType.Application.Json,
+        )
     }
     
     private fun Route.block() = get("/block") {
