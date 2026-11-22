@@ -132,10 +132,13 @@ fun main() {
                     }
                 }
             }
-            // 挂在根节点：视频页面是 staticResources 注册的，与 Video 模块平级，挂子路由拦不到
+            // 挂在根节点：视频页与游戏页都是 staticResources 注册的，与模块平级，挂子路由拦不到。
+            // Play 与 Video 共用同一份开关（正课关、手动放行 / 关闭、control 豁免），
+            // 两个状态接口同源同判据，只是名字各自对外。
             with(VideoGate) {
                 blockWhenClosed()
                 videoStatusRoute()
+                playStatusRoute()
             }
             aiRoute()
             chatRoute()

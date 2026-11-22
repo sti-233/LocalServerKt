@@ -9,22 +9,27 @@ import localserver.utils.Logger
 import localserver.utils.Timetable
 
 /**
- * 正课时段的视频模块开关。
+ * 正课时段的娱乐模块开关（视频 + 小游戏）。
  *
  * 原先「正课自动关闭」是把 [Control.state] 置 false，等于整个服务器对非白名单 IP 关门
- * （聊天、课表、文件全进不去）。实际需求只是「上课别刷视频」，所以收窄到只关 Video：
+ * （聊天、课表、文件全进不去）。实际需求只是「上课别刷视频、别打游戏」，所以收窄到只关这两个：
  *
  * - 手动 `/start`、`/exit` 仍然控制全局 [Control.state]，课表不再碰它；
- * - 课表只改这里的 [open]，由 [blockWhenClosed] 统一挡掉视频相关的请求。
+ * - 课表只改这里的 [open]，由 [blockWhenClosed] 统一挡掉视频与游戏相关的请求。
  *
- * 关的只是「新请求」；已经在播的页面靠前端轮询 `/videoStatus` 自动跳去课表（见 common.js）。
+ * 关的只是「新请求」；已经在播的页面靠前端轮询 `/videoStatus` 自动跳去课表（见 common.js），
+ * 已经进了房间的游戏页靠轮询 `/playStatus` 做同样的事（见 play/play.js）。
+ *
+ * **Play 与 Video 共用同一份开关**：一个正课判定管两个娱乐模块，不另起一套状态 ——
+ * `/openVideo` 放行的就是「现在可以娱乐」，只放行视频却继续关着游戏会很古怪；
+ * 两套开关还会让「到底关没关」变成两个布尔值，控制面板也说不清。
  *
  * **control 用户不受限制**：`Control.allowed()` 白名单里的 IP（与 `/canControl`、取流限速同一份）
- * 即使在正课期间也能正常打开视频页与接口，`/videoStatus` 对他们恒回 `{"open":true}`，
+ * 即使在正课期间也能正常打开视频页与游戏页，两个状态接口对他们恒回 `{"open":true}`，
  * 免得页面被自己的轮询踢走。
  *
  * **手动开关优先于课表**：[manualOverride] 三态（跟随课表 / 强制开 / 强制关）。
- * 「强制关」让 control 在**非正课期间**也能把视频收起来 —— 旧版只有"手动放行"一个标记，
+ * 「强制关」让 control 在**非正课期间**也能把这两个模块收起来 —— 旧版只有"手动放行"一个标记，
  * 那种情况下 `/closeVideo` 什么都做不了。手动状态在下一次上下课切换时自动清回 `null`。
  */
 internal object VideoGate {
@@ -100,7 +105,7 @@ internal object VideoGate {
         return changed
     }
 
-    /** 需要挡住的接口路径（精确匹配）。`/videoStatus` 故意不在里面 —— 前端要靠它得知已关闭。 */
+    /** 需要挡住的接口路径（精确匹配）。两个状态接口故意不在里面 —— 前端要靠它们得知已关闭。 */
     private val API_PATHS = setOf(
         "/video",
         "/recommend",
@@ -114,12 +119,34 @@ internal object VideoGate {
         "/userSpace",
         "/userDynamic",
         "/biliImg",
+        // 小游戏：页面跳转入口（`/play`、`/play/uno` …）。关掉期间连跳转也不给，
+        // 否则用户会被 302 送到静态页里再被前端轮询踢回来，白跳一趟。
+        // `/play/ws` 同样要挡：WS 握手走的是同一条 pipeline，拦在这里等于拒绝新连接；
+        // 已经在房间里的老连接不受影响，由前端轮询 `/playStatus` 把人送回课表。
+        "/play",
+        "/play/undercover",
+        "/play/werewolf",
+        "/play/uno",
+        "/play/doudizhu",
+        "/play/ws",
     )
 
     /** 页面与静态资源前缀（`staticResources("/resources", "")` 注册的那批）。 */
-    private const val PAGE_PREFIX = "/resources/video/"
+    private val PAGE_PREFIXES = listOf(
+        "/resources/video/",
+        // 小游戏是同一批静态资源，`/resources/play` 下的 html/js/css 一并挡掉；
+        // 漏了这条的话直接输地址就能进游戏页
+        "/resources/play/",
+    )
 
-    internal fun blocks(path: String): Boolean = path in API_PATHS || path.startsWith(PAGE_PREFIX)
+    internal fun blocks(path: String): Boolean =
+        path in API_PATHS || PAGE_PREFIXES.any { path.startsWith(it) }
+
+    /** 这个路径是不是游戏相关的（决定拦下来之后回什么错误）。 */
+    internal fun isPlayPath(path: String): Boolean =
+        // 用 "/play/" 或精确 "/play" 判前缀，别写成裸 startsWith("/play")
+        // ——那会把将来任何以 /play 开头的路径（如 /players）误判成游戏
+        path == "/play" || path.startsWith("/play/") || path.startsWith("/resources/play/")
 
     /**
      * 判断来源地址是不是 control 用户。默认就是 [Control.allowed]。
@@ -171,22 +198,44 @@ internal object VideoGate {
     }
 
     /**
+     * 游戏页轮询用，与 [videoStatusRoute] 同源同判据。
+     *
+     * 为什么不复用 `/videoStatus`：那是视频模块的对外契约（help.md 里写着、前端 video/common.js
+     * 在读），改名或让它兼职会让「这个字段到底指视频还是娱乐」变得暧昧。这里只是同一个
+     * [availableTo] 的第二个出口 —— 判据共用，语义各归各的。
+     */
+    fun Route.playStatusRoute() = get("/playStatus") {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        val available = availableTo(call.request.local.remoteAddress)
+        call.respondText(
+            text = """{"open":$available}""",
+            contentType = ContentType.Application.Json,
+        )
+    }
+
+    /**
      * 挂在 routing 根节点上的拦截器。
      *
-     * 必须挂在根节点而不是 videoRoute() 的子路由上：视频页面是 `staticResources("/resources", "")`
-     * 注册的，和 Video 模块平级，挂子路由拦不到。Ktor 的拦截器与路由注册顺序无关，
-     * 即使 staticResources 先注册也能拦住（已实测）。
+     * 必须挂在根节点而不是 videoRoute() 的子路由上：视频页面与游戏页面都是
+     * `staticResources("/resources", "")` 注册的，和两个模块平级，挂子路由拦不到。
+     * Ktor 的拦截器与路由注册顺序无关，即使 staticResources 先注册也能拦住（已实测）。
      */
     fun Route.blockWhenClosed() = intercept(ApplicationCallPipeline.Call) {
         if (availableTo(call.request.local.remoteAddress)) return@intercept
         val path = call.request.path()
         if (!blocks(path)) return@intercept
-        if (path.startsWith(PAGE_PREFIX)) {
-            // 页面直接踢回课表：用户看到的不是一片空白，而是"现在是上课时间"
+        val play = isPlayPath(path)
+        // 页面（视频页 / 游戏页 / 它们的静态资源）统一踢回课表：
+        // 用户看到的不是一片空白，而是"现在是上课时间"
+        if (PAGE_PREFIXES.any { path.startsWith(it) }) {
             call.respondRedirect("/resources/timetable.html")
         } else {
             call.respondText(
-                text = """{"error":"现在是正课时间，视频模块已关闭"}""",
+                text = if (play) {
+                    """{"error":"现在是正课时间，小游戏已关闭"}"""
+                } else {
+                    """{"error":"现在是正课时间，视频模块已关闭"}"""
+                },
                 contentType = ContentType.Application.Json,
                 status = HttpStatusCode.Forbidden,
             )

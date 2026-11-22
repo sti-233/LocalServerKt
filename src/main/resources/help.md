@@ -108,7 +108,7 @@ control 用户可以临时禁言某人（`/control` 面板的「禁言」卡片�
 | `/userInfo?mid=` | — | UP 主资料（App 优先，Web 降级） |
 | `/userSpace?mid=&cursor=&order=&pageSize=` | — | 空间投稿（App 游标翻页优先） |
 | `/userDynamic?mid=&cursor=` | — | 空间动态（软限流自动重试） |
-| `/videoStatus` | — | 视频模块是否开放，返回 `{"open":true\|false}`（`no-store`）。正课时段关闭视频模块，前端每 20 秒轮询它，见下方课表段 |
+| `/videoStatus` | — | 视频模块是否开放，返回 `{"open":true\|false}`（`no-store`）。正课时段关闭娱乐模块，前端每 20 秒轮询它，见下方课表段 |
 
 ## Ai（AI 对话）
 | 端点 | 鉴权 | 用法 |
@@ -137,9 +137,17 @@ control 用户可以临时禁言某人（`/control` 面板的「禁言」卡片�
 | `/play/undercover` | auth | 跳转 `play/undercover.html`：「谁是卧底」房间 |
 | `/play/werewolf` | auth | 跳转 `play/werewolf.html`：「狼人杀」房间 |
 | `/play/uno` | auth | 跳转 `play/uno.html`：「UNO」房间 |
+| `/play/doudizhu` | auth | 跳转 `play/doudizhu.html`：「斗地主」房间 |
 | `/play/ws` | auth | 实时游戏的唯一 WebSocket；单行 JSON 一帧，房间列表也走这里（`{"type":"lobby"}`） |
+| `/playStatus` | — | 小游戏是否开放，返回 `{"open":true\|false}`（`no-store`）。与 `/videoStatus` 同源同判据（共用 `VideoGate`），前端每 20 秒轮询，见下方课表段 |
 
 房间状态**全在内存里**，进程重启即全部消失 —— 一局游戏本来就只有几十分钟，没有值得落盘的东西。
+
+**正课期间小游戏与视频一起关闭**：Play 不另立开关，直接用 `VideoGate` 那份状态（课表判定、
+`/openVideo`/`/closeVideo` 手动覆盖、control 豁免三者完全一致）。关闭时 `/play*` 入口与
+`/play/ws` 回 403 JSON，`/resources/play/` 下的页面 302 回课表；已经在房间里的人由
+`play/play.js` 轮询 `/playStatus` 发现被关后整页跳走（对局随之中止 —— 状态在服务端内存里，
+下次进来是新局）。
 
 客户端 → 服务端：`{"type":"create","game":"undercover"\|"werewolf"\|"uno","name"?}`、`{"type":"join","room":"ABCD"}`、
 `{"type":"resume","room","seat"}`（断线重连）、`{"type":"lobby","game"?}`、`{"type":"action","action","data":{}}`、
@@ -255,29 +263,34 @@ control 用户可以临时禁言某人（`/control` 面板的「禁言」卡片�
 服务端 `utils/Timetable.kt` 读这份判断"现在是否正课"，页面加载时也用 `adoptBells()` 覆盖自己那份
 （JSON 缺失或格式不对就保留硬编码，保证不白屏）——改作息请改 JSON，页面和服务端同时生效。
 
-**正课时段自动关闭视频模块**：`Server.kt` 起一个 30 秒轮询的协程调 `VideoGate.followTimetable()`，
+**正课时段自动关闭视频模块与小游戏**：`Server.kt` 起一个 30 秒轮询的协程调 `VideoGate.followTimetable()`，
 正课（上午 + 下午 9 节，科目为「体育」「自习」的不算）期间把 `VideoGate.open` 置 false，
 课间 / 早自习 / 晚自习 / 周日恢复 true。切换由 `ClassGate` 把门：只有"阶段"变化才动手。
-**只关视频，不关整个服务器** —— 聊天、课表、文件、音乐照常可用；`Control.state`（`/start`、`/exit`）
+**只关这两个娱乐模块，不关整个服务器** —— 聊天、课表、文件、音乐照常可用；`Control.state`（`/start`、`/exit`）
 仍是全局手动开关，课表不再碰它。
 
+**Play 与 Video 共用同一份开关**（`VideoGate`）：不另立一套状态，`/openVideo` 放行的就是
+「现在可以娱乐」，两边的课表判定、手动覆盖、control 豁免完全同步。
+
 关闭期间：`/video` 及所有视频接口返回 403 JSON（`{"error":"现在是正课时间，视频模块已关闭"}`），
-`/resources/video/*` 整页 302 到课表页。**已经在播的页面**靠前端自救：`common.js` 每 20 秒（以及切回
-标签页时）请求 `GET /videoStatus`（永远可达、`no-store`，返回 `{"open":true|false}`），看到 `false`
-就 `location.replace('/resources/timetable.html')` 整页跳走，顺带终止媒体加载。
+`/resources/video/*` 整页 302 到课表页。小游戏同理：`/play`、`/play/uno` 等入口与 `/play/ws`
+返回 403 JSON（`{"error":"现在是正课时间，小游戏已关闭"}`），`/resources/play/*` 整页 302 到课表。
+**已经在玩/在看的人**靠前端自救：`common.js` 与 `play/play.js` 每 20 秒（以及切回标签页时）分别请求
+`GET /videoStatus`、`GET /playStatus`（都永远可达、`no-store`，返回 `{"open":true|false}`，判据同源），
+看到 `false` 就 `location.replace('/resources/timetable.html')` 整页跳走（游戏页跳走前先断开 WS）。
 
 **control 用户不受限制**：`Control.allowed()` 白名单里的 IP（与 `/canControl`、取流限速是同一份）
-即使在正课期间也能正常打开视频页与接口，`GET /videoStatus` 对他们恒回 `{"open":true}`，
-免得页面被自己的轮询踢走。判据集中在 `VideoGate.availableTo()`，拦截器与状态接口共用它。
-手动关闭也不影响这条豁免 —— 关完之后自己还得能进去验证效果。
+即使在正课期间也能正常打开视频页、游戏页与各自的接口，`GET /videoStatus` 与 `GET /playStatus`
+对他们恒回 `{"open":true}`，免得页面被自己的轮询踢走。判据集中在 `VideoGate.availableTo()`，
+拦截器与两个状态接口共用它。手动关闭也不影响这条豁免 —— 关完之后自己还得能进去验证效果。
 
-**手动开关（三态）**：`VideoGate.manualOverride` 决定手动覆盖：
+**手动开关（三态，视频与小游戏共用）**：`VideoGate.manualOverride` 决定手动覆盖：
 
 | 值 | 端点 | 含义 |
 |---|---|---|
 | `null`（默认） | `/autoVideo` | 跟随课表，由 `VideoGate.open` 说了算 |
-| `true` | `/openVideo` | 正课期间也放行普通用户 |
-| `false` | `/closeVideo` | **即使非正课也挡住普通用户** |
+| `true` | `/openVideo` | 正课期间也放行普通用户（视频 + 游戏一起开） |
+| `false` | `/closeVideo` | **即使非正课也挡住普通用户**（视频 + 游戏一起关） |
 
 手动状态**优先于课表**判定的结果，且**只到下一次上下课切换为止** —— 课表阶段一变
 `VideoGate.followTimetable()` 就把它清回 `null`，避免一次手动操作一直留着（放行忘关，

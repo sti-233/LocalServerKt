@@ -187,7 +187,7 @@
                     <div class="v" id="stState">—</div>
                 </div>
                 <div class="stat">
-                    <div class="k">视频模块</div>
+                    <div class="k">视频 / 小游戏</div>
                     <div class="v" id="stVideo">—</div>
                 </div>
                 <div class="stat">
@@ -226,14 +226,16 @@
             </div>
         </section>
 
-        <!-- 视频 -->
+        <!-- 视频 + 小游戏（同一份开关） -->
         <section class="card">
-            <h2>视频模块</h2>
+            <h2>视频 / 小游戏</h2>
             <p class="hint">
-                正课时段视频模块会自动关闭（只关视频，不动聊天与课表）。这里的两个按钮是<b>手动覆盖</b>课表判断，
-                <b>都只到下一次上下课切换为止</b>：上课时切走就自动收回，下课后点「关闭」也会在下节课开启时失效。
+                正课时段<b>视频模块与小游戏会一起自动关闭</b>（只关这两个，不动聊天与课表）。
+                这里的三个按钮是<b>手动覆盖</b>课表判断，<b>都只到下一次上下课切换为止</b>：
+                上课时切走就自动收回，下课后点「关闭」也会在下节课开启时失效。
                 手动状态优先于课表 —— 非正课期间点「关闭」同样能立刻把所有人挡在外面。
-                control 白名单 IP 本来就不受限制，这两个按钮是给普通用户用的。
+                两者共用同一份开关：放行就是「现在可以娱乐」，关闭就是两边一起收起来。
+                control 白名单 IP 本来就不受限制，这几个按钮是给普通用户用的。
             </p>
             <div class="row">
                 <button class="btn primary" onclick="act('/openVideo')">手动打开</button>
@@ -363,7 +365,8 @@
 
             var v = document.getElementById('stVideo');
             var vobj = s.video || {};
-            // available = 普通用户实际能不能看；manual 说明是不是被人为覆盖过课表判断
+            // available = 普通用户实际能不能用（视频 + 小游戏同一份开关）；
+            // manual 说明是不是被人为覆盖过课表判断
             var avail = !!vobj.available;
             var manual = vobj.manual || 'auto';
             var tag = manual === 'open' ? '（手动打开）' : (manual === 'closed' ? '（手动关闭）' : '（跟随课表）');

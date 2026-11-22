@@ -135,6 +135,9 @@ object Control {
             val body = buildJsonObject {
                 put("serverIp", JsonPrimitive(serverIp))
                 put("state", JsonPrimitive(state))
+                // 键名仍叫 video：视频与 Play 共用同一份开关（见 VideoGate），
+                // 改名会让 control.html 与任何在读这个字段的地方一起失效，而值本身没变。
+                // 它现在表示的是「娱乐模块（视频 + 小游戏）」的统一状态。
                 put("video", buildJsonObject {
                     // 三个值分开给：页面要能说清"课表怎么判、有没有被人为覆盖、普通用户实际看到什么"。
                     // 只给一个布尔值时，"关着"到底是正课还是被人手动关的，界面上分不清。

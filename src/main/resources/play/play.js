@@ -781,6 +781,52 @@
         }, 1800);
     }
 
+    /* ================= 正课时段开关（与视频模块共用同一份状态） ================= */
+
+    var PLAY_STATUS_URL = '/playStatus';
+    var PLAY_STATUS_INTERVAL = 20000;
+    var leavingForClass = false;
+
+    /**
+     * 轮询 `/playStatus`，`open:false` 时整页跳去课表。
+     *
+     * 为什么要前端轮询：服务端只能拒绝**新**请求，已经在房间里的人不会自己走
+     * （对局状态全在服务端内存里，页面这一侧毫无察觉）。视频模块的 video/common.js
+     * 用的是同一套做法、同一个判据（VideoGate.availableTo），两边行为保持一致。
+     *
+     * control 用户拿到的恒为 true（服务端豁免），所以控制端自己不会被踢走。
+     * 20 秒一次：正课开始最多晚 20 秒被请出去，对服务器负载可忽略。
+     */
+    function checkPlayGate() {
+        // file:// 直开没有服务端，别轮询
+        if (!(location.protocol === 'http:' || location.protocol === 'https:')) return;
+        if (leavingForClass) return;
+        fetch(PLAY_STATUS_URL, { cache: 'no-store' })
+            .then(function (res) { return res.ok ? res.json() : null; })
+            .then(function (o) {
+                if (o && o.open === false && !leavingForClass) {
+                    leavingForClass = true;
+                    // replace 而不是 assign：别把"被请出去"记进历史，用户按后退不会再回来。
+                    // 跳走之前断开 WS，别让服务端多留一条等心跳超时的死连接。
+                    try { if (ws) ws.close(); } catch (e) { /* 已经关了就别管 */ }
+                    location.replace('/resources/timetable.html');
+                }
+            })
+            .catch(function () { /* 网络抖一下不算关闭，下次再查 */ });
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', checkPlayGate);
+    } else {
+        checkPlayGate();
+    }
+    setInterval(checkPlayGate, PLAY_STATUS_INTERVAL);
+
+    // 切回标签页立刻查一次，别让用户盯着一个已经该关掉的页面
+    document.addEventListener('visibilitychange', function () {
+        if (!document.hidden) checkPlayGate();
+    });
+
     global.Play = {
         connect: connect,
         send: send,
