@@ -50,7 +50,7 @@ fun main() {
     embeddedServer(Netty, port = 80, host = "0.0.0.0") {
         install(Authentication) {
             form("auth") {
-                challenge("http://$serverIp/resources/timetable.html")
+                challenge("http://$serverIp/block")
                 skipWhen { call ->
                     call.parameters["p"]?.equals(password) ?: false || Control.allowed(call.request.local.remoteAddress) || if (!Control.state) {
                         Logger.error("${call.request.local.remoteAddress} request when server is closing.")
