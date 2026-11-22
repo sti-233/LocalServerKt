@@ -135,6 +135,14 @@
                 fire('onFatal', msg.text || '该座位已在别的页面登录');
                 return;
             }
+            // resume 被拒（座位不归这个账号 / 座位已失效）时，本页存的 seat 已经没用了。
+            // 先把它清掉：页面的 6 秒兜底计时器随后会把本页退回大厅，
+            // 而清掉之后即使再重连也不会拿同一个 id 反复撞同一堵墙。
+            if (msg.code === 'SEAT_MISMATCH' && resumeRoom) clearSeat(resumeRoom);
+            // join 被拒（房间不存在 / 已开局 / 已满）时同样要放弃待办：
+            // 不放弃的话，之后每掉一次线、每重连一次都会再发一次同一个 join，
+            // 页面就一直在「重连 → 被拒 → 再来」的循环里刷同一条 toast。
+            if (pendingRoom) dropPending();
             // 第二个参数透传结构化原因码（T7 不可出原因契约）：
             // 只有斗地主页的 onError 会读它；其它游戏的 onError 只收一个参数，天然忽略第二个。
             fire('onError', msg.text || '出错了', msg.code);
@@ -151,6 +159,7 @@
         opts = o || {};
         lastStatus = '';
         fatalStop = false;
+        resumeRoom = '';
         if (ws && (ws.readyState === 0 || ws.readyState === 1)) {
             // 已经连着就不重开：只把圆点拨回正确状态（CONNECTING 时还得等）
             setStatus(ws.readyState === 1 ? 'ok' : 'wait');
@@ -167,6 +176,14 @@
         open();
     }
 
+    // 最近一次 resume 的房号：收到「座位不是你的」时要把这条 seat 记录清掉，
+    // 否则页面 6 秒兜底回大厅之前，任何一次重连都会拿同一个 id 再撞一次。
+    var resumeRoom = '';
+
+    // 最近一次 join / resume 的房号：收到「座位不是你的」时要清掉那条 seat 记录，
+    // 否则页面 6 秒兜底回大厅之前，任何一次重连都会拿同一个 id 再撞一次。
+    var resumeRoom = '';
+
     function send(obj) {
         if (!ws || ws.readyState !== 1) return false;
         // join / resume 都带上当前的多标签页开关：服务端据此决定「接管旧座位」还是「新开一个」。
@@ -174,6 +191,7 @@
         if (obj && (obj.type === 'join' || obj.type === 'resume') && obj.multiTab === undefined) {
             obj.multiTab = multiTab();
         }
+        if (obj && (obj.type === 'join' || obj.type === 'resume')) resumeRoom = normRoom(obj.room);
         try {
             ws.send(JSON.stringify(obj));
             return true;
@@ -227,6 +245,117 @@
         } catch (e) {
             return '';
         }
+    }
+
+    /* ================= 进房（大厅点房间 / ?room= 链接 / 输入房号，四个页面共用） ================= */
+
+    /** 取一个查询参数。解码失败就按原文返回，别让一个坏参数把整段启动脚本抛掉。 */
+    function param(name) {
+        var parts = (location.search || '').replace(/^\?/, '').split('&');
+        for (var i = 0; i < parts.length; i++) {
+            var kv = parts[i];
+            if (!kv) continue;
+            var at = kv.indexOf('=');
+            var k = at < 0 ? kv : kv.slice(0, at);
+            var v = at < 0 ? '' : kv.slice(at + 1);
+            var key;
+            try { key = decodeURIComponent(k); } catch (e) { key = k; }
+            if (key !== name) continue;
+            try { return decodeURIComponent(v.replace(/\+/g, ' ')); } catch (e) { return v; }
+        }
+        return '';
+    }
+
+    /** 链接里带的房号（已归一化）；没有则返回 '' */
+    function wantRoom() {
+        return normRoom((param('room') || '').replace(/\s+/g, ''));
+    }
+
+    /** 在大厅列表里按房号找房间；找不到返回 null */
+    function findRoom(rooms, id) {
+        var want = normRoom(id);
+        for (var i = 0; i < (rooms || []).length; i++) {
+            if (normRoom(rooms[i] && rooms[i].id) === want) return rooms[i];
+        }
+        return null;
+    }
+
+    // 想进、但还没真正 join 的房号。没连上时先记在这里，
+    // 等重新连上、拿到房间列表之后再进（见 autoJoinPending）。
+    var pendingRoom = '';
+
+    function setPending(roomId) {
+        pendingRoom = normRoom(roomId);
+    }
+
+    /**
+     * 拿到房间列表后把「记下来的房号」真正加入。
+     *
+     * **已开局的不自动 join**：服务端一定会拒，玩家还得自己关掉那条红字，
+     * 不如停在列表里明说一句。返回 'none' | 'join' | 'started'。
+     */
+    function autoJoinPending(rooms) {
+        if (!pendingRoom) return 'none';
+        var rid = pendingRoom;
+        pendingRoom = '';
+        var r = findRoom(rooms, rid);
+        if (r && r.phase && r.phase !== 'waiting') return 'started';
+        // 列表里查不到也照发：服务端会回「房间不存在」，比一声不响强
+        send({ type: 'join', room: rid });
+        return 'join';
+    }
+
+    /**
+     * 连接已经死了（收到 fatal 后本页不再自动重连）时补一条。
+     *
+     * fatal 停机是为了避免两个标签页互相顶号；但停完还不许用户点一下救回来，
+     * 页面就只能靠刷新 —— 用户操作触发的重连不在此列，所以这里放行。
+     */
+    function ensureLink() {
+        if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
+        fatalStop = false;
+        backoff = 1000;
+        open();
+    }
+
+    /**
+     * 请求进房：连着就直接 join（原因由服务端给），
+     * 没连上就记下来、顺手补一条连接，连上后再进 —— 否则断线时点「加入」毫无反应。
+     * 返回是否已经发出去。
+     */
+    function requestJoin(roomId) {
+        var rid = normRoom(roomId);
+        if (!rid) return false;
+        if (send({ type: 'join', room: rid })) return true;
+        pendingRoom = rid;
+        ensureLink();
+        return false;
+    }
+
+    /** 放弃「连上后再自动进」这个待办（加入被拒时要清掉，否则每次重连都再撞一次）。 */
+    function dropPending() {
+        pendingRoom = '';
+    }
+
+    /**
+     * 点大厅里的一个房间。
+     * 别的游戏就跳过去（目标页带着 ?room= 会自己进），同游戏就直接进房。
+     * 已开局的房间只提示、不发 join —— 那条「游戏已经开始，无法加入」本来也拦得住，
+     * 但让人白跳一次再吃一条红字没意义。
+     */
+    function enterRoom(r, game, join) {
+        if (!r || !r.id) return;
+        var id = normRoom(r.id);
+        if (r.game && game && r.game !== game) {
+            location.href = '/resources/play/' + r.game + '.html?room=' + encodeURIComponent(id);
+            return;
+        }
+        if (r.phase && r.phase !== 'waiting') {
+            toast('房间 ' + id + ' 已经开始，等这一局结束再进');
+            return;
+        }
+        if (typeof join === 'function') join(id);
+        else requestJoin(id);
     }
 
     /* ================= DOM 小工具 ================= */
@@ -430,6 +559,7 @@
     /**
      * 把 roomList 画进 node。
      * onPick(room)：点某个房间时回调（由页面决定跳转还是直接 join）。
+     * 已开局的房间在标签上写清楚，点它不会白跳一次再吃一条「已经开始」的红字。
      */
     function renderRooms(node, rooms, onPick) {
         clear(node);
@@ -438,7 +568,8 @@
             return;
         }
         rooms.forEach(function (r) {
-            var b = el('button', 'room-item');
+            var started = !!(r && r.phase && r.phase !== 'waiting');
+            var b = el('button', 'room-item' + (started ? ' started' : ''));
             b.type = 'button';
             b.appendChild(el('span', 'ri-id', r.id || ''));
             // 房间别名（创建时填的那一栏）：没有就用游戏名，别留一个空位
@@ -594,6 +725,15 @@
         clearSeat: clearSeat,
         lastRoom: lastRoom,
         multiTab: multiTab,
+        param: param,
+        wantRoom: wantRoom,
+        findRoom: findRoom,
+        requestJoin: requestJoin,
+        autoJoinPending: autoJoinPending,
+        setPending: setPending,
+        dropPending: dropPending,
+        ensureLink: ensureLink,
+        enterRoom: enterRoom,
         gameName: gameName,
         phaseName: phaseName,
         roleName: roleName,

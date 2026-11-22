@@ -54,7 +54,7 @@
             <button id="refreshRooms" class="btn tiny" type="button">刷新列表</button>
         </div>
         <div id="rooms" class="room-list"></div>
-        <p class="card-hint">点一个房间直接进入对应游戏；没有房间就在游戏页里创建。</p>
+        <p class="card-hint">点一个房间会进到对应游戏页并直接入座（房间已开局则只提示、不占座）；没有房间就在游戏页里创建。</p>
     </div>
 </div>
 
@@ -85,6 +85,7 @@
             var id = String((r && r.id) || '').toUpperCase();
             if (!id) return;
             if (KNOWN_GAMES[r.game]) {
+                // ?room= 由目标页自己处理入座（已开局会在那边提示，不会白占座）
                 location.href = '/resources/play/' + r.game + '.html?room=' + encodeURIComponent(id);
             } else {
                 unknownRoom(id);
@@ -113,7 +114,7 @@
         // 断线重连成功后要重新要一次房间列表
         Play.$('refreshRooms').onclick = function () {
             if (Play.send({ type: 'lobby' })) Play.toast('已刷新房间列表');
-            else Play.toast('未连接，稍后再试');
+            else Play.toast('未连接，正在重连…');
         };
 
         Play.$('cardUndercover').onclick = function () {

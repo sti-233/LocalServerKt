@@ -198,7 +198,15 @@
         function pickRoom() {
             var v = (roomInput.value || '').replace(/\s+/g, '').toUpperCase();
             if (!v) { Play.toast('先输入房号'); roomInput.focus(); return; }
-            Play.send({ type: 'join', room: v });
+            // 断线时 requestJoin 会记下房号并补一条连接，连上后自动进 —— 不会一声不响
+            if (!Play.requestJoin(v)) Play.toast('还没连上服务器，正在重连…');
+        }
+
+        function createRoom() {
+            if (!Play.send({ type: 'create', game: GAME, name: roomTitleOf() })) {
+                Play.toast('还没连上服务器，正在重连…');
+                Play.ensureLink();
+            }
         }
 
         function roomTitleOf() {
@@ -242,13 +250,11 @@
         }
 
         function goRoom(r) {
-            if (!r || !r.id) return;
-            if (r.game && r.game !== GAME) {
-                location.href = '/resources/play/' + r.game + '.html?room=' + encodeURIComponent(r.id);
-                return;
-            }
-            roomInput.value = String(r.id).toUpperCase();
-            pickRoom();
+            // 点别的游戏的房间就跳过去；同游戏且没开局才直接入座（已开局的只提示）
+            Play.enterRoom(r, GAME, function (id) {
+                roomInput.value = id;
+                Play.requestJoin(id);
+            });
         }
 
         /* ---------- 渲染：我的信息 ---------- */
@@ -779,6 +785,9 @@
                     }
                 }, 6000);
             } else {
+                // 链接里带房号（从大厅点房间过来 / 别人分享的链接）就自动进；
+                // 先要一次房间列表，好判断那间房是不是已经开局了
+                Play.setPending(Play.wantRoom());
                 Play.send({ type: 'lobby' });
             }
         }
@@ -789,6 +798,8 @@
             onState: applyState,
             onRoomList: function (rooms) {
                 Play.renderRooms(roomsEl, rooms, goRoom);
+                var r = Play.autoJoinPending(rooms);
+                if (r === 'started') Play.toast('这个房间已经开始了，等这一局结束再进');
             },
             onClosed: function (msg) {
                 showErr('');
@@ -811,19 +822,17 @@
 
         /* ---------- 交互绑定 ---------- */
 
-        Play.$('createBtn').onclick = function () {
-            if (!Play.send({ type: 'create', game: GAME, name: roomTitleOf() })) {
-                Play.toast('还没连上服务器，稍等一下');
-            }
-        };
+        Play.$('createBtn').onclick = createRoom;
 
         Play.$('joinBtn').onclick = pickRoom;
 
         roomInput.addEventListener('keydown', function (e) {
             if (e.key === 'Enter') { e.preventDefault(); pickRoom(); }
         });
+        // 别名栏回车 = 创建房间：这一栏填的本来就是房间别名，按回车去「加入」
+        // 会让填完名字一按回车就跳到别的房间
         nameInput.addEventListener('keydown', function (e) {
-            if (e.key === 'Enter') { e.preventDefault(); pickRoom(); }
+            if (e.key === 'Enter') { e.preventDefault(); createRoom(); }
         });
 
         Play.$('copyBtn').onclick = function () {
@@ -855,21 +864,13 @@
 
         /* ---------- 启动 ---------- */
 
-        var q = {};
-        (location.search.replace(/^\?/, '') || '').split('&').forEach(function (kv) {
-            if (!kv) return;
-            var i = kv.indexOf('=');
-            var k = i < 0 ? kv : kv.slice(0, i);
-            var v = i < 0 ? '' : kv.slice(i + 1);
-            try { q[decodeURIComponent(k)] = decodeURIComponent(v.replace(/\+/g, ' ')); } catch (e) { q[k] = v; }
-        });
-
-        var urlRoom = (q.room || '').toUpperCase();
+        var urlRoom = Play.wantRoom();
         if (urlRoom) {
             roomInput.value = urlRoom;
             if (Play.getSeat(urlRoom)) {
-                room = urlRoom;
+                room = urlRoom;    // 有 seat 才会在 onOpen 里 resume
             }
+            // 没有 seat 时由 resumeOrLobby 记下这个房号，连上后自动入座
         }
 
         Play.renderRooms(roomsEl, null, goRoom);

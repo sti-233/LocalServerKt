@@ -166,6 +166,10 @@ button { font-family: inherit; }
 }
 .ri-game { font-size: 12px; color: var(--accent); }
 .room-item .ri-meta { margin-left: auto; font-size: 12px; color: var(--muted); }
+/* 已经开局的房间：仍然能点（进去看看谁是房主），但灰一点、光标改成提示，
+   免得有人以为自己点错了 —— 真正的拦截在大厅与 autoJoinPending 里 */
+.room-item.started { opacity: 0.62; cursor: default; }
+.room-item.started:hover { background: var(--fill); border-color: var(--border); }
 
 .empty { padding: 18px 8px; font-size: 13px; color: var(--muted); text-align: center; }
 

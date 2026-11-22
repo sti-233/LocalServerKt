@@ -650,6 +650,10 @@ object Play {
     private fun tickAll() {
         rooms.values.forEach { room ->
             synchronized(room) {
+                // 一间人都走光的房子不该继续吃心跳：只剩 AI 的对局没有任何真人看得到，
+                // 计时器每拍都会替离线者推进一整个回合，等 sweep 把它回收时房间已经
+                // 莫名其妙打完好几步了。停下来只是「暂停」，谁 resume 回来就继续走。
+                if (room.seats.values.none { it.online && !it.isAI }) return@synchronized
                 val changed = room.engine.tick(room)
                 // 有倒计时就每秒推一次，否则前端的数字会停在拿到 state 的那一刻
                 if (changed || room.engine.countdownActive) broadcast(room)
@@ -732,14 +736,18 @@ object Play {
              */
             fun bind(roomId: String, seatId: String, takeover: String? = null) {
                 val key = "$roomId|$seatId"
-                // 同一座位在别处登录：先告诉旧页面一声，再掐掉它的出站队列
-                conns[key]?.let { old ->
-                    old.trySend(buildJsonObject {
+                val existing = conns[key]
+                // 同一座位在别处登录：先告诉旧页面一声，再掐掉它的出站队列。
+                // **同一个 outbox 就跳过** —— 本页在自己那间房里再点一次「加入」时，
+                // 这里拿到的就是自己的队列：当成「被别人顶号」处理的话，
+                // 会先给自己发一条 fatal、再把队列关掉，页面直接被打回大厅且再也发不出帧。
+                if (existing != null && existing !== outbox) {
+                    existing.trySend(buildJsonObject {
                         put("type", JsonPrimitive("err"))
                         put("text", JsonPrimitive(takeover ?: "该座位已在别的页面登录"))
                         if (takeover != null) put("fatal", JsonPrimitive(true))
                     }.toString())
-                    old.close()
+                    existing.close()
                 }
                 conns[key] = outbox
                 boundRoom = roomId
@@ -849,6 +857,13 @@ object Play {
                                 ensureTicker()
                                 synchronized(room) {
                                     val seat = room.seats[seatId] ?: throw PlayError("座位已失效，请重新加入")
+                                    // 座位归账号所有：知道座位 id 不等于能坐上去。
+                                    // room 只有在房内时才算公开信息（房主列表里人人都看得到别人的座位 id），
+                                    // 不校验的话屋里任何一个人都能拿别人的 id 把人家顶掉、看走他的词与身份。
+                                    // owner 为空的老数据照常认领 —— 早于账号绑定，不能因此让人回不了房。
+                                    if (seat.owner.isNotEmpty() && seat.owner != ownerKey) {
+                                        throw PlayError("这个座位不是你的，请重新加入房间", "SEAT_MISMATCH")
+                                    }
                                     val wasOnline = seat.online
                                     seat.owner = ownerKey
                                     room.syncSeatName(seat, displayName)
@@ -861,6 +876,9 @@ object Play {
                                             "这个座位已经在另一个页面登录，本页已断开"
                                         else null
                                     )
+                                    // resume 到一间「所有人都走了」的房子时，房间已经静置很久，
+                                    // 这里顺手把时间戳推一下，免得下一轮 sweep 把人刚回来的房间回收掉
+                                    room.updatedAt = System.currentTimeMillis()
                                     sendJoined(room, seatId)
                                     broadcast(room)
                                 }
@@ -1177,11 +1195,28 @@ object Play {
         return if (t.isEmpty()) fallback else t.take(12)
     }
 
-    /** 懒清理：空房间放置 10 分钟就回收，避免多一个常驻协程。 */
+    /**
+     * 懒清理：没有人再回来的房间过一会儿就回收，避免大厅里堆满点进去也开不了局的鬼房。
+     *
+     * 判据是**没有在线的真人**，不是「座位表为空」：断开连接只把座位标成离线、从不摘座位
+     * （要留给刷新页面的人 resume），所以按 `seats.isEmpty()` 判等于永远不回收 ——
+     * 早先就是这么写的，结果是只有房主解散才能让房间消失。
+     *
+     * 也不能只看 `online`：[Seat.isAI] 恒为 true，人机房里房主关掉页面之后
+     * 两个 AI 还是「在线」，房间会永远挂在大厅里。
+     *
+     * [Room.updatedAt] 只在广播时刷新，所以「全员离线 → 10 分钟」这个窗口从最后一条
+     * 广播开始算；还在跑的对局（心跳每秒广播）不会被误清，等它打完停在终局后才开始计时。
+     */
     private fun sweep() {
         val now = System.currentTimeMillis()
-        rooms.entries.removeIf { (_, r) ->
-            r.seats.isEmpty() && now - r.updatedAt > IDLE_ROOM_MS
+        rooms.entries.removeIf { (id, r) ->
+            val idle = now - r.updatedAt > IDLE_ROOM_MS
+            if (!idle) return@removeIf false
+            if (r.seats.values.any { it.online && !it.isAI }) return@removeIf false
+            // 正常情况下真人全不在线就不会有连接，这里清一遍只是防止极端时序下留下悬空键
+            r.seats.keys.forEach { conns.remove("$id|$it") }
+            true
         }
     }
 }
