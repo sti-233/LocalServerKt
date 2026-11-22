@@ -85,12 +85,12 @@
                     <div id="hostBody" class="host-body"></div>
 
                     <div class="field" id="stackField">
-                        <span class="field-label">叠加模式（房规：+2 接 +2、+4 接 +4 可累加）</span>
+                        <span class="field-label">非官方玩法（叠加 + 乌龟牌 + +4 质疑）</span>
                         <select id="stackSelect" class="text-input">
-                            <option value="0">关闭（官方：罚牌不可叠加）</option>
-                            <option value="1">开启（同类可叠加，跨类型不行）</option>
+                            <option value="1">开启（默认 · 非官方玩法：叠加 + 乌龟牌 + +4 质疑）</option>
+                            <option value="0">关闭（官方规则：罚牌不可叠加、无乌龟牌）</option>
                         </select>
-                        <p class="card-hint">官方规则不允许叠加，这是常见的房规开关。开局后不能再改。开启叠加时 +4 不再提供质疑 —— 那时它没有颜色限制，违例无从判定。</p>
+                        <p class="card-hint">开启后进入非官方玩法：① 同类罚牌可累加（+2 接 +2、+4 接 +4、乌龟接乌龟）；② 每色加入 1 张乌龟牌（共 4 张），同色可出，指定一名玩家吃 3 张；③ +4 仍可质疑：指控上家出 +4 时手里【还有】出牌前的颜色牌（违规）——查实则上家自摸、查无则你多摸 2 张；质疑与叠加并行。官方规则不允许叠加，开局后不能再改。</p>
                     </div>
                 </div>
             </div>
@@ -122,6 +122,8 @@
         var resumeTimer = null;
         // 选了颜色但还没提交的万能牌 id（点牌 → 先选色 → 再出）
         var pendingWildId = null;
+        // 点了乌龟牌但还没选目标（点牌 → 先选目标 → 再出）
+        var pendingTurtleId = null;
 
         var dot = Play.$('connDot');
         var phaseHint = Play.$('phaseHint');
@@ -162,6 +164,7 @@
             if (card.kind === 'draw2') return '+2';
             if (card.kind === 'wild') return '🎨';
             if (card.kind === 'wild4') return '+4';
+            if (card.kind === 'turtle') return '🐢';
             return String(card.num === undefined ? '' : card.num);
         }
 
@@ -174,6 +177,7 @@
             if (k === 'draw2') return name + ' +2';
             if (k === 'wild') return '万能';
             if (k === 'wild4') return '万能 +4';
+            if (k === 'turtle') return name + ' 乌龟（指定一人 +3）';
             return name + ' ' + card.num;
         }
 
@@ -228,6 +232,7 @@
             state = null;
             gotState = false;
             pendingWildId = null;
+            pendingTurtleId = null;
             show(lobbyEl, true);
             show(roomEl, false);
             show(roomChip, false);
@@ -265,7 +270,10 @@
             if (state.pendingDraw > 0) {
                 addInfoRow(mePanel, '待摸罚牌：', state.pendingDraw + ' 张', 'role-wolf');
             }
-            addInfoRow(mePanel, '规则：', state.stacking ? '叠加（房规）' : '官方（不可叠加）', 'dim');
+            addInfoRow(mePanel, '规则：', state.unofficial ? '非官方（叠加 + 乌龟牌 + +4 质疑）' : '官方（不可叠加）', 'dim');
+            if (state.pendingTurtleTarget) {
+                addInfoRow(mePanel, '乌龟罚牌目标：', nameOf(state.pendingTurtleTarget), 'role-wolf');
+            }
             if (state.hasAI) {
                 // 多 AI：只显示服务端派生的 aiCount，前端不自己数座位、不推规则
                 var n = state.aiCount || 1;
@@ -278,6 +286,7 @@
         function cardNode(card, opts) {
             var o = opts || {};
             var n = Play.el('div', 'uno-card c-' + (card.color || 'wild') +
+                (card.kind === 'turtle' ? ' turtle' : '') +
                 (o.small ? ' small' : '') + (o.playable ? ' playable' : '') +
                 (o.dim ? ' dim' : ''));
             n.appendChild(Play.el('span', 'uc-face', faceOf(card)));
@@ -343,6 +352,12 @@
                 Play.toast('先选一个颜色');
                 return;
             }
+            if (c.kind === 'turtle') {
+                pendingTurtleId = c.id;
+                renderActs();
+                Play.toast('先选一个玩家吃 +3');
+                return;
+            }
             sendPlay(c.id, null);
         }
 
@@ -382,6 +397,34 @@
             return card;
         }
 
+        /** 乌龟牌目标选择：除自己外的所有在场玩家（含离线者）。 */
+        function turtleTargetPicker() {
+            var card = Play.el('div', 'act-card');
+            card.appendChild(Play.el('div', 'act-title', '选一个玩家吃 +3'));
+            var row = Play.el('div', 'btn-row');
+            var targets = (state.players || []).filter(function (p) { return p.id !== mySeat; });
+            if (!targets.length) {
+                row.appendChild(Play.el('div', 'act-hint', '没有可指定的玩家'));
+            }
+            targets.forEach(function (p) {
+                var b = Play.el('button', 'btn', p.name || '玩家' + p.id);
+                b.type = 'button';
+                b.onclick = function () {
+                    var data = { cardId: pendingTurtleId, target: p.id };
+                    if (!Play.action('play', data)) { Play.toast('未连接，操作没有发出去'); return; }
+                    pendingTurtleId = null;
+                };
+                row.appendChild(b);
+            });
+            var cancel = Play.el('button', 'btn', '取消');
+            cancel.type = 'button';
+            cancel.onclick = function () { pendingTurtleId = null; renderActs(); };
+            row.appendChild(cancel);
+            card.appendChild(row);
+            card.appendChild(Play.el('div', 'act-hint', '乌龟牌：同色可出，可叠加同类；指定的人摸 3 张。'));
+            return card;
+        }
+
         function renderActs() {
             Play.clear(actsEl);
             if (!state) return;
@@ -412,14 +455,44 @@
                 return;
             }
 
+            // 我刚点了乌龟牌还没选目标
+            if (pendingTurtleId !== null) {
+                actsEl.appendChild(turtleTargetPicker());
+                return;
+            }
+
+            // 叠加模式的 +4 质疑（并行选项，不夺走出牌权）：与出牌区并列显示
+            if (state.canChallengeStack) {
+                var chal = Play.el('div', 'act-card');
+                chal.appendChild(Play.el('div', 'act-title', '上家打出了 +4：你要质疑吗？'));
+                chal.appendChild(Play.el('div', 'act-hint',
+                    (state.challengeQuestion || '质疑 = 指控上家出 +4 时手里还有出牌前的颜色牌') +
+                    (state.stackChallengeIn > 0 ? '（' + state.stackChallengeIn + ' 秒内有效）' : '')));
+                var row = Play.el('div', 'btn-row');
+                var yes = Play.el('button', 'btn primary', '质疑上家');
+                yes.type = 'button';
+                yes.onclick = function () {
+                    if (!window.confirm('你指控上家出 +4 时手里还有旧色牌。若查无（他合规），你会在累计罚牌之外再摸 2 张。确定质疑吗？')) return;
+                    Play.action('challenge');
+                };
+                row.appendChild(yes);
+                var no = Play.el('button', 'btn', '接受罚牌');
+                no.type = 'button';
+                no.onclick = function () { Play.action('acceptDraw'); };
+                row.appendChild(no);
+                chal.appendChild(row);
+                actsEl.appendChild(chal);
+            }
+
             // 等我对 +4 表态
             if (state.mustDecide) {
                 var decide = Play.el('div', 'act-card');
                 decide.appendChild(Play.el('div', 'act-title', '上家打出了万能 +4'));
                 decide.appendChild(Play.el('div', 'act-hint',
-                    state.challengeIn > 0
-                        ? ('接受就摸 4 张并失去回合；也可以质疑他的手牌。' + state.challengeIn + ' 秒后自动视为接受。')
-                        : '接受就摸 4 张并失去回合；也可以质疑他的手牌。'));
+                    (state.challengeIn > 0
+                        ? ('接受就摸 4 张并失去回合；' + state.challengeIn + ' 秒后自动视为接受。')
+                        : '接受就摸 4 张并失去回合。') +
+                    (state.challengeQuestion || '质疑 = 指控上家出 +4 时手里还有出牌前的颜色牌') + '。'));
                 var row = Play.el('div', 'btn-row');
                 var accept = Play.el('button', 'btn', '接受，摸 4 张');
                 accept.type = 'button';
@@ -428,7 +501,7 @@
                 var chal = Play.el('button', 'btn primary', '质疑他');
                 chal.type = 'button';
                 chal.onclick = function () {
-                    if (!window.confirm('质疑失败要摸 6 张，确定吗？')) return;
+                    if (!window.confirm('你指控上家出 +4 时手里还有旧色牌。若查无（他合规），你要摸 6 张。确定质疑吗？')) return;
                     Play.action('challenge');
                 };
                 row.appendChild(chal);
@@ -469,8 +542,12 @@
             mine.appendChild(btns);
 
             var hint = '';
-            if (state.drawnId !== null && state.drawnId !== undefined) {
-                hint = '本回合只能出刚摸到的那一张，出不了就点「过牌」。';
+            if (state.mustDrawBeforeLastFunction) {
+                hint = '你手上只剩一张功能牌，不能直接打出 —— 请先点「摸一张」，摸完就能打出它。';
+            } else if (state.drawnId !== null && state.drawnId !== undefined) {
+                hint = state.unlockDrawActive
+                    ? '摸牌后可打出原来那张功能牌，或点「过牌」。'
+                    : '本回合只能出刚摸到的那一张，出不了就点「过牌」。';
             } else if ((state.playable || []).length === 0) {
                 hint = '你手上没有能出的牌，点「摸一张」。';
             } else {
@@ -662,11 +739,15 @@
             state = msg.state || {};
             gotState = true;
             if (resumeTimer) { clearTimeout(resumeTimer); resumeTimer = null; }
-            // 选色面板只在「刚点了万能牌」或「开局要定色」时保留，其余一律收起，
-            // 否则换手后残留一个指向旧牌的选色面板
+            // 选色/选目标面板只在「刚点了对应牌」时保留，其余一律收起，
+            // 否则换手后残留一个指向旧牌的面板
             if (pendingWildId !== null) {
                 var stillThere = (state.hand || []).some(function (c) { return c.id === pendingWildId; });
                 if (!stillThere || state.turnSeat !== mySeat) pendingWildId = null;
+            }
+            if (pendingTurtleId !== null) {
+                var stillHere = (state.hand || []).some(function (c) { return c.id === pendingTurtleId; });
+                if (!stillHere || state.turnSeat !== mySeat) pendingTurtleId = null;
             }
             show(lobbyEl, false);
             show(roomEl, true);

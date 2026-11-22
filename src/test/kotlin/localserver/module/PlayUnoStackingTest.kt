@@ -49,7 +49,7 @@ class PlayUnoStackingTest {
         room.hostSeat = "s0"
         val f = Play.Room::class.java.getDeclaredField("engine")
         f.isAccessible = true
-        f.set(room, PlayUno(Random(seed)))
+        f.set(room, PlayUno(Random(seed), shuffleSeats = false))
         room.engine.voteSettleDelayMs = 0
         return room
     }
@@ -370,17 +370,16 @@ class PlayUnoStackingTest {
         assertEquals(PlayUno.KIND_DRAW2, stateOf(room, "s2").text("pendingKind"), "类型保持 +2")
     }
 
-    // ===== AC-25 · 叠加模式不提供 +4 质疑 =====
+    // ===== AC-25' · 非官方玩法：叠加与 +4 质疑并存 =====
 
     /**
-     * AC-25：叠加模式下打出 +4 **不产生质疑窗口**，而是直接进入待摸累计。
+     * 非官方玩法（叠加开关打开）：+4 既进入待摸累计，又给出**并行**的质疑窗口。
      *
-     * 口径来源 S-25 / HC-1：+4 在该模式已无颜色限制，违例无从判定，所以「不提供质疑」
-     * 与「叠加开关」是**互斥关系而非可选项**。判据落在可观测状态上：没有 challenger、
-     * 接牌者 `mustDecide` 恒 false、`challengeIn` 为 0，而待摸累计照常增加。
+     * 与官方模式不同，质疑不夺走出牌权：接牌者照常可叠一张 +4 或摸牌，质疑只是同帧
+     * 挂着的另一个决定（canChallengeStack / stackChallengeIn）。判据落在可观测状态上。
      */
     @Test
-    fun `AC-25 stacking mode never offers the wild four challenge`() {
+    fun `AC-25 non official mode keeps stacking and offers a parallel wild four challenge`() {
         val room = opened("甲", "乙", "丙")
         room.unoStacking = true
         engine(room).setHandForTest(
@@ -397,17 +396,25 @@ class PlayUnoStackingTest {
         play(room, "s1", 1, PlayUno.COLOR_GREEN)
 
         val s2View = stateOf(room, "s2")
-        assertNull(engine(room).awaitingChallenger(), "叠加模式下 +4 不产生质疑窗口")
-        assertTrue(!s2View.bool("mustDecide"), "接牌者不该被要求表态")
-        assertEquals(0, s2View.int("challengeIn"), "没有质疑倒计时")
-        assertEquals(4, s2View.int("pendingDraw"), "而是直接进入待摸累计")
-        assertTrue(s2View.bool("stacking"), "状态里如实反映当前是叠加模式")
+        assertNull(engine(room).awaitingChallenger(), "叠加模式的质疑不占用官方质疑窗口")
+        assertTrue(!s2View.bool("mustDecide"), "质疑与出牌并行，不要求先表态才能出牌")
+        assertTrue(s2View.bool("canChallengeStack"), "接牌者应看到并行质疑入口")
+        assertTrue(s2View.int("stackChallengeIn") > 0, "质疑有倒计时")
+        assertEquals(4, s2View.int("pendingDraw"), "罚牌照常进入待摸累计")
+        assertTrue(s2View.bool("unofficial"), "状态如实反映非官方玩法")
 
-        // 接牌者的可出集合里是「同类罚牌」，不是「质疑」——规则上只剩出牌或摸牌两条路
+        // 质疑文案讲清方向：指控上家手里【还有】旧色牌，而不是含糊地问「有没有」
+        val question = s2View["challengeQuestion"]?.jsonPrimitive?.contentOrNull ?: ""
+        assertTrue(question.contains("指控") && question.contains("还有"),
+            "质疑应讲清是「指控还有」：${s2View["challengeQuestion"]}")
+
+        // 接牌者仍能叠加同类 +4（质疑不挡出牌）
         val playable = s2View["playable"]!!.jsonArray.map { it.jsonPrimitive.int }
-        assertTrue(playable.contains(3), "同类 +4 才是叠加模式给出的出路")
-        assertFailsWith<PlayError> { act(room, "s2", "challenge") }
-        assertFailsWith<PlayError> { act(room, "s2", "acceptDraw") }
+        assertTrue(playable.contains(3), "同类 +4 仍是叠加模式给出的出路")
+        assertTrue(s2View.bool("isMyTurn"), "叠加模式下质疑窗口不夺走出牌权")
+
+        // 非被罚者不能质疑
+        assertFailsWith<PlayError> { act(room, "s0", "challenge") }
     }
 
     // ===== AC-26 · 累计三次以上，接不住者一次性摸完（张数确切） =====

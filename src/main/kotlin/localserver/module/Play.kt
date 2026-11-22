@@ -133,6 +133,15 @@ abstract class GameEngine(val game: String) {
         return seatId in alive
     }
 
+    /**
+     * 玩家列表在 [view] 里的展示顺序。默认是座位表插入序（既有游戏零变化）。
+     *
+     * 回合制卡牌游戏可能每局重排出牌顺序（如 UNO 的「每局打乱座位」），此时覆写本方法
+     * 返回引擎内部真实顺序，前端玩家列表才会和出牌顺序一致 —— 否则虽然服务端 order 变了，
+     * 前端仍按插入序显示，看起来像「根本没打乱」。
+     */
+    open fun seatOrder(room: Play.Room): Collection<String> = room.seats.keys
+
     /** 游戏专属字段，直接合并进 [view] 的顶层。 */
     abstract fun gameState(room: Play.Room, seatId: String): JsonObject
 
@@ -359,8 +368,13 @@ abstract class GameEngine(val game: String) {
         val votingNow = phase == votePhase
         val discussing = phase == discussPhase
 
+        // 展示顺序 = 引擎的实际出牌顺序（UNO 每局打乱后不再等于入座序）。
+        // 用 sortedBy 而非直接遍历 seatOrder：waiting 期引擎还没建立顺序，
+        // 或顺序里漏了某个座位（观战者等）时，它仍会按插入序排在末尾，不会凭空消失。
+        val seatRank = seatOrder(room).withIndex().associate { it.value to it.index }
+        val orderedSeats = room.seats.values.sortedBy { seatRank[it.id] ?: Int.MAX_VALUE }
         val players = buildJsonArray {
-            room.seats.values.forEach { s ->
+            orderedSeats.forEach { s ->
                 // waiting 期还没开局，alive 是空的，此时一律显示为存活
                 val isAlive = phase == "waiting" || s.id in alive
                 add(buildJsonObject {
@@ -543,12 +557,13 @@ object Play {
         var undercoverCount: Int = 1
 
         /**
-         * UNO 的叠加开关，跨局保留。false = 官方模式（+2/+4 均不可叠加传递）。
+         * UNO 的非官方玩法开关（叠加 + 乌龟牌 + +4 可质疑），跨局保留。
+         * true = 非官方玩法（默认）；false = 官方模式（+2/+4 均不可叠加、无乌龟牌、+4 仍可质疑）。
          *
          * 放在房间上而不是引擎里：它和 `undercoverCount` 一样是「房主改一次就一直生效」的
          * 房间级设置，引擎每次开局都会重置自己的对局状态，不该把配置也一起清掉。
          */
-        var unoStacking: Boolean = false
+        var unoStacking: Boolean = true
 
         /** 自定义词组：`[平民词, 卧底词]`，恰好两个。null 表示用内置随机词库。 */
         var customGroup: List<String>? = null

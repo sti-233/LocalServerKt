@@ -39,7 +39,12 @@ class PlayUno(
      */
     private val aiFactory: (String) -> PlayUnoAi = { seat ->
         PlayUnoAi(Random(seat.hashCode().toLong() xor AI_SEED_SALT))
-    }
+    },
+    /**
+     * 每局开始是否打乱座次。生产恒 true；测试可传 false，让固定种子用例继续保持
+     * 「座位插入序 = 出牌序」的确定性，否则大量既有断言（s0 的下家是 s1）会失效。
+     */
+    private val shuffleSeats: Boolean = true
 ) : GameEngine(Play.UNO) {
 
     /** 各 AI 座位专属的决策器，惰性创建、按座位隔离。 */
@@ -86,8 +91,15 @@ class PlayUno(
      */
     private var pendingDraw: Int = 0
 
-    /** 待摸的类型（`draw2` / `wild4`），叠加模式只允许同类累加，靠它判跨类型。 */
+    /** 待摸的类型（`draw2` / `wild4` / `turtle`），叠加模式只允许同类累加，靠它判跨类型。 */
     private var pendingKind: String? = null
+
+    /**
+     * 待摸乌龟牌的**目标座位**：乌龟牌是「指定一个玩家 +3」，罚牌必须落到被指定的人身上，
+     * 而不是普通的「下家」。接牌者若再打一张乌龟牌可把累计**转指**给另一个人，届时本字段
+     * 随之更新；最终摸牌的始终是它指向的那一位。
+     */
+    private var pendingTurtleTarget: String? = null
 
     /**
      * 首翻是万能牌时置 true：由首个出牌者选色，**选完之前谁都不能出牌**。
@@ -109,6 +121,33 @@ class PlayUno(
      */
     private var wild4WasLegal: Boolean = true
 
+    /**
+     * 质疑针对的颜色 = 出 +4 **之前**生效的颜色（不是出牌者新指定的颜色）。
+     *
+     * [wild4LegalFor] 判的就是这个颜色；出牌后 currentColor 会被改成新指定色，
+     * 若提示文案直接读 currentColor，会把「查旧色」错误地展示成「查新色」。
+     */
+    private var wild4ChallengeColor: String = COLOR_RED
+
+    /**
+     * 叠加模式下 +4 的质疑窗口（与被 [challengerSeat] 占用的「质疑独占回合」分开）：
+     * 非官方玩法里 +4 既能叠加也能质疑，质疑不独占回合 —— 被罚者照常叠加/摸牌，
+     * 但手上握着一个「质疑上家」的可选决定，这个字段就是那个决定挂在谁头上。
+     * null 表示当前没有待决的叠加质疑。
+     */
+    private var stackingChallengeSeat: String? = null
+
+    /**
+     * 叠加模式下被质疑的那张 +4 的快照（多张 +4 叠加时逐张覆盖，查最后一张）。
+     */
+    private var stackingWild4Player: String? = null
+    private var stackingWild4WasLegal: Boolean = true
+    /** 叠加模式质疑针对的颜色（出 +4 之前的旧色），同上。 */
+    private var stackingChallengeColor: String = COLOR_RED
+
+    /** 叠加质疑窗口的截止时刻，0 = 没有窗口。 */
+    private var stackingChallengeDeadlineAt: Long = 0L
+
     /** 质疑窗口的截止时刻，0 = 没有窗口。 */
     private var challengeDeadlineAt: Long = 0L
 
@@ -123,6 +162,14 @@ class PlayUno(
 
     /** 本回合摸牌是因为没有可出的牌，还是玩家主动摸。见类注释第 2 条。 */
     private var drawMode: String = ""
+
+    /**
+     * 本回合是否因为「手里只剩一张功能牌、不许直接打」而摸的牌。
+     *
+     * 这条规则要求「先摸牌再打」：摸完后手牌从 1 张变 2 张，玩家要能打出原来那张功能牌
+     * （而不是被既有的「摸牌后只能出刚摸到那张」锁住）。此标记只在本回合有效。
+     */
+    private var unlockDrawForLastCard: Boolean = false
 
     /** 赢家座位，null = 还没结束。 */
     private var winnerSeat: String? = null
@@ -145,12 +192,18 @@ class PlayUno(
         }
 
         resetAll()
-        order.addAll(seats)
-        // 房主就是发牌者：首个出牌者是「庄家的下家」，这条在范围单 S-05 里定死了，
-        // 所以不能凭空造一个「庄家」概念下发前端
-        dealerSeat = room.hostSeat.takeIf { it in seats } ?: seats.first()
+        // 每局开始打乱座次：出牌顺序不再固定为入座顺序，同一群人连开两局座次也不同。
+        // 房主仍是庄家（dealerSeat 基准不变），只是他周围是谁由随机决定 ——
+        // 这样既不推翻「首个出牌者=庄家下家」的既有口径，也让每局座次真正洗过。
+        val shuffledSeats = ArrayList(seats)
+        if (shuffleSeats) Collections.shuffle(shuffledSeats, random)
+        order.addAll(shuffledSeats)
+        dealerSeat = room.hostSeat.takeIf { it in seats } ?: order.first()
+        if (shuffleSeats) {
+            room.addLog("本局座次已打乱：" + order.joinToString(" → ") { room.nameOf(it) })
+        }
 
-        drawPile.addAll(buildDeck())
+        drawPile.addAll(buildDeck(unofficial = room.unoStacking))
         shuffleDrawPile()
         // 测试用：洗牌之后、发牌之前替换抽牌堆，用来构造「首翻恰好是某张功能牌」的
         // 确定性场景。必须放在洗牌**之后**——放在前面会被洗掉，测试又退化成靠种子碰运气。
@@ -253,6 +306,11 @@ class PlayUno(
         currentColor = COLOR_RED
         pendingDraw = 0
         pendingKind = null
+        pendingTurtleTarget = null
+        stackingChallengeSeat = null
+        stackingWild4Player = null
+        stackingWild4WasLegal = true
+        stackingChallengeDeadlineAt = 0L
         awaitingColor = false
         challengerSeat = null
         wild4Player = null
@@ -262,6 +320,7 @@ class PlayUno(
         allOfflineSince = 0L
         drawnThisTurn = null
         drawMode = ""
+        unlockDrawForLastCard = false
         winnerSeat = null
         phase = "waiting"
         round = 1
@@ -276,8 +335,8 @@ class PlayUno(
      * 每色 25 张 = 数字 19（0 一张、1~9 各两张）+ 跳过/反转/+2 各两张；
      * 再加万能 4、万能+4 4。四种颜色共 100 + 8 = 108。
      */
-    internal fun buildDeck(): List<UnoCard> {
-        val cards = ArrayList<UnoCard>(DECK_SIZE)
+    internal fun buildDeck(unofficial: Boolean = false): List<UnoCard> {
+        val cards = ArrayList<UnoCard>(DECK_SIZE + TURTLE_COUNT)
         var id = 0
         COLOR_SUITS.forEach { color ->
             cards += UnoCard(id++, color, KIND_NUM, 0)
@@ -292,6 +351,11 @@ class PlayUno(
         }
         repeat(WILD_COUNT) { cards += UnoCard(id++, COLOR_WILD, KIND_WILD, -1) }
         repeat(WILD4_COUNT) { cards += UnoCard(id++, COLOR_WILD, KIND_WILD4, -1) }
+        // 非官方玩法（叠加开关打开）：每色加 1 张乌龟牌，共 4 张。
+        // 官方模式的牌堆恒为 108 张（buildDeck() 默认参数），既有牌堆构成断言不受影响。
+        if (unofficial) {
+            COLOR_SUITS.forEach { color -> cards += UnoCard(id++, color, KIND_TURTLE, -1) }
+        }
         return cards
     }
 
@@ -351,6 +415,7 @@ class PlayUno(
         allOfflineSince = 0L
         drawnThisTurn = null
         drawMode = ""
+        unlockDrawForLastCard = false
     }
 
     /** 结束当前回合、轮到 [next]。顺手清掉回合内的临时状态。 */
@@ -407,22 +472,41 @@ class PlayUno(
             card.color
         }
 
+        // 乌龟牌必须指定一个玩家（除自己外的任何在场座位，含离线者）。
+        // 与万能牌的颜色一样，必须在动任何状态之前校验完，避免一次失败的出牌把牌吞掉。
+        val turtleTarget = if (card.kind == KIND_TURTLE) {
+            val target = data["target"]?.jsonPrimitive?.contentOrNull
+                ?: throw PlayError("打乌龟牌必须指定一个玩家")
+            if (target == seatId) throw PlayError("乌龟牌不能指定自己")
+            if (target !in hands || target in room.spectators) throw PlayError("指定的玩家不在这一局里")
+            target
+        } else {
+            null
+        }
+
         val lines = ArrayList<String>()
 
-        // 万能+4 的合法性必须**在移出手牌之前**快照：移出之后再数手牌就晚了一拍
+        // 万能+4 的合法性必须**在移出手牌之前**快照：移出之后再数手牌就晚了一拍。
+        // 同时快照质疑针对的颜色（出牌前的旧色）—— currentColor 马上会被新指定色覆盖。
+        val colorBeforePlay = currentColor
         val wasLegal = if (card.kind == KIND_WILD4) wild4LegalFor(seatId) else true
 
         hand.remove(card)
         discard.add(card)
         drawnThisTurn = null
         drawMode = ""
+        unlockDrawForLastCard = false
         currentColor = chosenColor
 
-        lines += "${room.nameOf(seatId)} 打出 ${cardLabel(card)}" +
-            if (isWild) "，指定${colorLabel(currentColor)}" else ""
+        var playLabel = "${room.nameOf(seatId)} 打出 ${cardLabel(card)}"
+        if (isWild) playLabel += "，指定${colorLabel(currentColor)}"
+        if (turtleTarget != null) playLabel += "，指定 ${room.nameOf(turtleTarget)} 吃 +3"
+        lines += playLabel
 
         // 手牌清空 = 本局结束。注意最后一张若是 +2/+4，罚牌要先执行再结算（官方口径）
         if (hand.isEmpty()) {
+            // 最后一张是乌龟时把目标记下来，finishRound 才知道罚谁
+            if (card.kind == KIND_TURTLE) pendingTurtleTarget = turtleTarget
             finishRound(room, seatId, card, lines)
             return lines
         }
@@ -465,21 +549,57 @@ class PlayUno(
             }
 
             KIND_WILD4 -> {
+                // 质疑针对的是出牌前生效的颜色，快照下来供提示与裁决共用。
+                wild4ChallengeColor = colorBeforePlay
+                stackingChallengeColor = colorBeforePlay
                 if (room.unoStacking) {
-                    // 叠加模式下 +4 无颜色限制，违例无从判定，因此**不提供质疑**
+                    // 非官方玩法：+4 可叠加，也保留质疑。
+                    // 罚牌累计到下一位名下（他照常可以再叠一张 +4 或摸完累计值），
+                    // 质疑作为**并行选项**挂一个窗口给他：指控上家出 +4 时手里还有旧色牌。
+                    // 多张 +4 叠加时查的是**最后一张**，所以快照逐张覆盖。
                     pendingDraw += 4
                     pendingKind = KIND_WILD4
-                    lines += "待摸累计 $pendingDraw 张，下家可选择叠加同类型罚牌"
-                    moveTo(nextOf(seatId, 1, dir))
+                    stackingWild4Player = seatId
+                    stackingWild4WasLegal = wasLegal
+                    val victim = nextOf(seatId, 1, dir)
+                    stackingChallengeSeat = victim
+                    stackingChallengeDeadlineAt = System.currentTimeMillis() + CHALLENGE_MS
+                    lines += "待摸累计 $pendingDraw 张，${room.nameOf(victim)} 可叠加 +4 / 摸牌，也可质疑上家。${challengeAskText(colorBeforePlay)}"
+                    moveTo(victim)
                 } else {
                     wild4Player = seatId
                     wild4WasLegal = wasLegal
                     challengerSeat = nextOf(seatId, 1, dir)
                     challengeDeadlineAt = System.currentTimeMillis() + CHALLENGE_MS
                     turnDeadlineAt = 0L
-                    lines += "等待 ${room.nameOf(challengerSeat!!)} 选择接受 +4 或质疑"
+                    lines += "等待 ${room.nameOf(challengerSeat!!)} 选择接受 +4 或质疑。${challengeAskText(colorBeforePlay)}"
                     // 出牌者的回合到此结束，但要等质疑窗口关掉才轮到下家
                     turnSeat = challengerSeat!!
+                }
+            }
+
+            KIND_TURTLE -> {
+                // 乌龟牌：指定一个玩家吃 +3。非官方玩法（叠加开）下这份罚牌计入
+                // pendingDraw（可被同类乌龟继续累加），而**接住/摸牌的人是被指定的目标**
+                // 而不是普通下家 —— 所以回合直接拨给目标，与 +2 拨给下家同理。
+                // 目标若手上还有乌龟牌，可以再打一张把累计**转指**另一个人（叠加的战术价值）。
+                val target = turtleTarget!!
+                if (room.unoStacking) {
+                    val redirected = pendingKind == KIND_TURTLE && pendingTurtleTarget != null && pendingTurtleTarget != target
+                    pendingDraw += TURTLE_DRAW
+                    pendingKind = KIND_TURTLE
+                    pendingTurtleTarget = target
+                    lines += if (redirected) {
+                        "${room.nameOf(seatId)} 打出乌龟牌，把待摸累计 $pendingDraw 张转指给 ${room.nameOf(target)}"
+                    } else {
+                        "待摸累计 $pendingDraw 张，由 ${room.nameOf(target)} 接住（可再打乌龟牌转指他人，或摸完累计值）"
+                    }
+                    moveTo(target)
+                } else {
+                    // 防御分支：官方牌堆没有乌龟牌，仅当测试直接塞牌进来时走这里 —— 当场结清。
+                    val got = drawMany(target, TURTLE_DRAW)
+                    lines += "${room.nameOf(target)} 被指定摸 $got 张"
+                    moveTo(nextOf(seatId, 1, dir))
                 }
             }
 
@@ -516,9 +636,25 @@ class PlayUno(
             return PlayRejection(RejectCode.CARD_NOT_IN_HAND, "你手上没有这张牌")
         }
 
+        // 「最后一张功能牌不许打」：只有当这张牌**本来就能出**（匹配当前颜色/数字/符号，
+        // 或属于可叠加的罚牌）时，才要求先摸一张把牌数补到 2 再打 —— 避免用功能牌直接胡牌。
+        // 若这张功能牌本来就不匹配，则照常返回 MISMATCH 等拒绝原因，不触发「先摸牌」提示
+        // （玩家该做的是换一张能出的牌，而不是为一张出不了的牌去摸牌）。
+        // 只在**本回合还没摸过牌**时挡：摸过之后手牌已 >= 2，这条自然解除。
+        if (drawnThisTurn == null && hand.size == 1 && card.kind != KIND_NUM &&
+            wouldBePlayableIgnoringLastCard(card)
+        ) {
+            return PlayRejection(
+                RejectCode.LAST_CARD_FUNCTION,
+                "最后一张是功能牌，不能直接打出；请先摸一张牌"
+            )
+        }
+
         // 摸过牌之后只能出刚摸到的那一张 —— 否则主动摸牌就等于白换一张。
-        // 两种来由分开报，玩家才知道自己是「主动摸牌被锁」还是「没牌可出摸到的那张」
-        if (drawnThisTurn != null && card.id != drawnThisTurn) {
+        // 两种来由分开报，玩家才知道自己是「主动摸牌被锁」还是「没牌可出摸到的那张」。
+        // 例外：为「最后一张功能牌」而摸的那张（unlockDrawForLastCard）不锁 ——
+        // 玩家摸牌的目的就是让原来那张功能牌不再是最后一张，摸完应能打出它。
+        if (drawnThisTurn != null && card.id != drawnThisTurn && !unlockDrawForLastCard) {
             return if (drawMode == DRAW_VOLUNTARY) {
                 PlayRejection(RejectCode.VOLUNTARY_DRAW_LOCKED, "主动摸牌后本回合只能出刚摸到的那一张")
             } else {
@@ -529,6 +665,16 @@ class PlayUno(
         // 有待摸累计时判据整体切换成「只许同类累加」，普通匹配完全不参与 ——
         // 否则会出现「叠加模式下用同色数字牌接住罚牌」的漏洞
         return if (pendingDraw > 0) stackingReject(card) else normalReject(card)
+    }
+
+    /**
+     * 只判「这张牌按匹配规则本来能不能出」，**忽略** LAST_CARD_FUNCTION 门禁与摸牌锁。
+     * 供两处使用：① 门禁只在「本来能出」时才要求先摸牌；② 摸牌解锁判定同理。
+     * 判据完全复用 [normalReject] / [stackingReject]，不新写一套规则，避免双源漂移。
+     */
+    private fun wouldBePlayableIgnoringLastCard(card: UnoCard): Boolean {
+        val matchReject = if (pendingDraw > 0) stackingReject(card) else normalReject(card)
+        return matchReject == null
     }
 
     /** 便捷形式：只要布尔结果（判定自身含全部前置条件，无需调用方先挡窗口）。 */
@@ -596,10 +742,18 @@ class PlayUno(
 
         val lines = ArrayList<String>()
         if (pendingDraw > 0) {
+            // 罚牌目标校验：乌龟牌累计的罚牌必须落在被指定的目标身上；
+            // 普通 +2/+4 累计则落在当前回合（下家）身上。
+            if (pendingKind == KIND_TURTLE && pendingTurtleTarget != null && seatId != pendingTurtleTarget) {
+                throw PlayError("这些乌龟罚牌是指给 ${room.nameOf(pendingTurtleTarget!!)} 的，轮不到你摸")
+            }
             val total = pendingDraw
             val got = drawMany(seatId, total)
             pendingDraw = 0
             pendingKind = null
+            pendingTurtleTarget = null
+            // 叠加 +4 的接受路径顺手关掉质疑窗口（选择了摸牌 = 放弃质疑）
+            if (stackingChallengeSeat == seatId) closeStackingChallenge()
             lines += "${room.nameOf(seatId)} 接不住罚牌，摸 $got 张并失去回合"
             moveTo(nextOf(seatId, 1, dir))
             return lines
@@ -607,16 +761,36 @@ class PlayUno(
 
         // 摸牌来由必须**在摸之前**判定：摸完之后手上多了那一张，可出牌集合已经变了，
         // 再判会把「没牌可出才摸」误算成「主动摸牌」（摸到的那张若能出，集合就非空）。
+        val hand = hands[seatId]!!
+        // 「最后一张功能牌」是摸牌的第三种来由：仅当那张牌**本来就能出**时，摸牌才是
+        // 为了解锁它（摸完可打它），才不算主动摸牌而把它锁死。若那张牌本来就不匹配，
+        // 摸牌就是普通的「没牌可出而摸」，不能置解锁标记（否则会放行一张出不了的牌）。
+        // 这必须在 playableCards 之前判 —— 能出的功能牌此时被 LAST_CARD_FUNCTION 挡着，
+        // playableCards 会返回空，容易被误判成「没牌可出」。
+        val unlockingLastFunction = hand.size == 1 && hand[0].kind != KIND_NUM &&
+            wouldBePlayableIgnoringLastCard(hand[0])
         val hadPlayable = playableCards(room, seatId).isNotEmpty()
 
         val card = drawOne() ?: throw PlayError("抽牌堆和弃牌堆都空了，摸不到牌")
-        hands[seatId]?.add(card)
+        hand.add(card)
         drawnThisTurn = card.id
-        // 两种来由分开记：后续允许出的牌不同，见类注释第 2 条
-        drawMode = if (hadPlayable) DRAW_VOLUNTARY else DRAW_NO_PLAYABLE
-        lines += "${room.nameOf(seatId)} 摸了一张牌"
-        if (!canPlayCard(room, seatId, card)) {
-            lines += "摸到的牌出不了，回合结束"
+        unlockDrawForLastCard = unlockingLastFunction
+        // 三种来由分开记：解锁摸牌按「无牌可出」对待（摸完仍可继续玩），
+        // 但出牌锁由 unlockDrawForLastCard 单独放开。
+        drawMode = if (hadPlayable && !unlockingLastFunction) DRAW_VOLUNTARY else DRAW_NO_PLAYABLE
+        lines += "${room.nameOf(seatId)} 摸了一张牌" +
+            if (unlockingLastFunction) "（最后一张是功能牌，摸牌后可打出它）" else ""
+
+        // 回合是否结束分两种口径：
+        // - 解锁摸牌：按摸牌后的全部可出牌判（玩家可能要打的是原来那张功能牌，它已解锁）；
+        // - 普通摸牌：仍只看刚摸到的那张能否出（因为出牌锁只允许出它），否则会误判。
+        val anyPlayable = if (unlockingLastFunction) {
+            playableCards(room, seatId).isNotEmpty()
+        } else {
+            canPlayCard(room, seatId, card)
+        }
+        if (!anyPlayable) {
+            lines += "摸完仍没有能出的牌，回合结束"
             moveTo(nextOf(seatId, 1, dir))
         }
         return lines
@@ -631,15 +805,24 @@ class PlayUno(
         return listOf("${room.nameOf(seatId)} 选择过牌")
     }
 
-    /** 接受 +4 的罚牌：摸 4 张并失去回合。 */
+    /** 接受 +4 的罚牌：官方模式摸 4 张并失去回合；叠加模式只关质疑窗口，罚牌仍按累计处理。 */
     private fun acceptDraw(room: Play.Room, seatId: String): List<String> {
-        if (challengerSeat != seatId) throw PlayError("现在没有要你表态的 +4")
-        val lines = ArrayList<String>()
-        val got = drawMany(seatId, 4)
-        lines += "${room.nameOf(seatId)} 接受罚牌，摸 $got 张并失去回合"
-        closeChallenge()
-        moveTo(nextOf(seatId, 1, dir))
-        return lines
+        if (challengerSeat == seatId) {
+            // 官方模式：质疑独占回合的接受路径
+            val lines = ArrayList<String>()
+            val got = drawMany(seatId, 4)
+            lines += "${room.nameOf(seatId)} 接受罚牌，摸 $got 张并失去回合"
+            closeChallenge()
+            moveTo(nextOf(seatId, 1, dir))
+            return lines
+        }
+        if (room.unoStacking && stackingChallengeSeat == seatId) {
+            // 叠加模式：接受 = 放弃质疑，罚牌仍累计，回合照常（他可以叠加或摸）。
+            stackingChallengeSeat = null
+            stackingChallengeDeadlineAt = 0L
+            return listOf("${room.nameOf(seatId)} 接受罚牌，放弃质疑（待摸累计 $pendingDraw 张）")
+        }
+        throw PlayError("现在没有要你表态的 +4")
     }
 
     /**
@@ -650,25 +833,57 @@ class PlayUno(
      * 无论哪种结果，出牌者指定的颜色都照常生效（范围单 S-29）。
      */
     private fun challengeWild4(room: Play.Room, seatId: String): List<String> {
-        if (challengerSeat != seatId) throw PlayError("现在没有要你表态的 +4")
-        val lines = ArrayList<String>()
-        val player = wild4Player
+        // 两条路径：官方模式（质疑独占回合）与非官方叠加模式（质疑与叠加并行）。
+        val stacking = challengerSeat != seatId
+        val player: String?
+        val legal: Boolean
+        if (stacking) {
+            if (stackingChallengeSeat != seatId) throw PlayError("现在没有要你表态质疑的 +4")
+            player = stackingWild4Player
+            legal = stackingWild4WasLegal
+        } else {
+            player = wild4Player
+            legal = wild4WasLegal
+        }
 
-        if (!wild4WasLegal) {
-            val got = if (player != null) drawMany(player, 4) else 0
+        val lines = ArrayList<String>()
+        val askedColor = if (stacking) stackingChallengeColor else wild4ChallengeColor
+        // 质疑点写清楚：质疑 = 指控上家出 +4 那一刻手里【还有】旧色牌（违规）。
+        lines += "${room.nameOf(seatId)} 质疑上家 +4。${challengeAskText(askedColor)}"
+
+        if (!legal) {
+            // 质疑成立：查出牌者违规（出 +4 时手里确实还有旧色牌）→ 出牌者自己吃罚。
+            // 罚牌数：叠加模式下按已累计的 +4 张数算（每张 4），官方模式固定 4。
+            val got = if (player != null) drawMany(player, if (stacking) pendingDraw else 4) else 0
             val name = if (player != null) room.nameOf(player) else "出牌者"
-            lines += "质疑成立！$name 手上还有${colorLabel(currentColor)}牌，改为自己摸 $got 张"
+            lines += "质疑成立！$name 出 +4 时手里确实还有${colorLabel(askedColor)}牌（违规），改为自己摸 $got 张"
             lines += "${room.nameOf(seatId)} 不摸牌，正常出牌"
-            closeChallenge()
-            // 质疑成立时质疑者的回合继续（他不必再摸），所以停在原位
+            pendingDraw = 0
+            pendingKind = null
+            pendingTurtleTarget = null
+            if (stacking) closeStackingChallenge() else closeChallenge()
+            // 质疑成立时质疑者继续出牌（他不必摸），停在原位
             moveTo(seatId)
         } else {
-            val got = drawMany(seatId, CHALLENGE_FAIL_DRAW)
-            lines += "质疑失败，${room.nameOf(seatId)} 摸 $got 张并失去回合"
-            closeChallenge()
+            // 质疑失败：质疑者吃罚。叠加模式下在累计罚牌基础上再罚 2 张（挑战失败的惩罚），
+            // 由质疑者一次性摸完；官方模式固定摸 6（4+2）。
+            val total = if (stacking) pendingDraw + CHALLENGE_PENALTY else CHALLENGE_FAIL_DRAW
+            val got = drawMany(seatId, total)
+            lines += "质疑失败（上家出 +4 时手里确实没有${colorLabel(askedColor)}牌，属合规出牌），${room.nameOf(seatId)} 摸 $got 张并失去回合"
+            pendingDraw = 0
+            pendingKind = null
+            pendingTurtleTarget = null
+            if (stacking) closeStackingChallenge() else closeChallenge()
             moveTo(nextOf(seatId, 1, dir))
         }
         return lines
+    }
+
+    private fun closeStackingChallenge() {
+        stackingChallengeSeat = null
+        stackingWild4Player = null
+        stackingWild4WasLegal = true
+        stackingChallengeDeadlineAt = 0L
     }
 
     private fun closeChallenge() {
@@ -703,6 +918,13 @@ class PlayUno(
                 lines += "${room.nameOf(victim)} 摸 $got 张（最后一张是 +4，计入计分）"
             }
 
+            KIND_TURTLE -> {
+                // 最后一张是乌龟：目标仍要吃 +3（若叠加了累计，把累计一起结清）
+                val target = pendingTurtleTarget ?: nextOf(winner, 1, dir)
+                val got = drawMany(target, pendingDraw + TURTLE_DRAW)
+                lines += "${room.nameOf(target)} 摸 $got 张（最后一张是乌龟，计入计分）"
+            }
+
             else -> Unit
         }
 
@@ -714,6 +936,8 @@ class PlayUno(
         challengerSeat = null
         pendingDraw = 0
         pendingKind = null
+        pendingTurtleTarget = null
+        closeStackingChallenge()
 
         roundScores.clear()
         order.forEach { seat -> roundScores[seat] = handScore(seat) }
@@ -749,6 +973,13 @@ class PlayUno(
     }
 
     override fun visibleRole(room: Play.Room, viewer: String, target: String): String? = null
+
+    /**
+     * 玩家列表按本局打乱后的出牌顺序展示 —— 否则前端仍按入座序显示，
+     * 即便服务端 order 已经洗过，用户也看不出「每局打乱座位」的效果。
+     */
+    override fun seatOrder(room: Play.Room): Collection<String> =
+        if (order.isEmpty()) room.seats.keys else order
 
     // ===== 心跳：回合超时与质疑超时的代打 =====
 
@@ -798,6 +1029,20 @@ class PlayUno(
                 return true
             }
             return false
+        }
+
+        // 非官方叠加模式的 +4 质疑窗口：到时只关窗口（放弃质疑），
+        // 罚牌仍按累计照常处理。注意它**不能**拦住下面的回合超时兜底 ——
+        // 质疑与出牌并行，若因为挂着一个质疑窗口就不推进回合，玩家一挂机整局就死锁。
+        val stackingChallenger = stackingChallengeSeat
+        if (stackingChallenger != null) {
+            val now = System.currentTimeMillis()
+            if (stackingChallengeDeadlineAt > 0L && now >= stackingChallengeDeadlineAt) {
+                room.addLog("+4 质疑超时未提出，${room.nameOf(stackingChallenger)} 视为放弃质疑（待摸累计 $pendingDraw 张）")
+                closeStackingChallenge()
+                return true
+            }
+            // 不 return false：继续走下面的回合超时判定
         }
 
         // 再处理回合超时：替当前玩家摸 1 张并过牌。不代打就会「一个人关页面整局永久卡死」
@@ -872,7 +1117,9 @@ class PlayUno(
 
     override val ownCountdownActive: Boolean
         get() = phase == "playing" &&
-            (turnDeadlineAt > 0L || (challengerSeat != null && challengeDeadlineAt > 0L))
+            (turnDeadlineAt > 0L ||
+                (challengerSeat != null && challengeDeadlineAt > 0L) ||
+                (stackingChallengeSeat != null && stackingChallengeDeadlineAt > 0L))
 
     // ===== 对外状态 =====
 
@@ -936,25 +1183,57 @@ class PlayUno(
         put("currentColor", JsonPrimitive(currentColor))
         put("dir", JsonPrimitive(dir))
         put("turnSeat", if (turnSeat.isEmpty()) JsonNull else JsonPrimitive(turnSeat))
+        // 叠加模式的质疑是并行选项，不夺走出牌权 —— isMyTurn 只看官方质疑窗口
         put("isMyTurn", JsonPrimitive(started && seatId == turnSeat && challengerSeat == null))
         put("deckCount", JsonPrimitive(drawPile.size))
         put("discardCount", JsonPrimitive(discard.size))
 
+        // 最后一张是功能牌：服务端已把它从 playable 里剔除，这里额外下发原因，
+        // 前端才能给出「请先摸牌」的提示而不是让玩家对着灰牌发呆
+        put(
+            "mustDrawBeforeLastFunction",
+            JsonPrimitive(
+                started && seatId == turnSeat && drawnThisTurn == null &&
+                    myHand.size == 1 && myHand[0].kind != KIND_NUM &&
+                    wouldBePlayableIgnoringLastCard(myHand[0])
+            )
+        )
+        // 本回合是「为最后一张功能牌而摸」——摸完可打原来那张，前端据此改提示
+        put("unlockDrawActive", JsonPrimitive(unlockDrawForLastCard))
+
         put("pendingDraw", JsonPrimitive(pendingDraw))
         put("pendingKind", pendingKind?.let { JsonPrimitive(it) } ?: JsonNull)
+        // 待摸乌龟罚牌的目标座位（供前端高亮、供摸牌校验用）
+        put("pendingTurtleTarget", pendingTurtleTarget?.let { JsonPrimitive(it) } ?: JsonNull)
+        // 非官方玩法 = 叠加开关打开（乌龟牌、+4 可质疑都随它生效）
+        put("unofficial", JsonPrimitive(room.unoStacking))
         put("stacking", JsonPrimitive(room.unoStacking))
 
         put("mustChooseColor", JsonPrimitive(awaitingColor && seatId == turnSeat))
-        // 是否轮到我表态「接受 +4 还是质疑」
+        // 是否轮到我表态「接受 +4 还是质疑」（官方模式独占回合）
         put("mustDecide", JsonPrimitive(challengerSeat == seatId))
         put("challengeIn", JsonPrimitive(secondsLeft(challengeDeadlineAt)))
+        // 叠加模式：我手上是否挂着一个「质疑上家 +4」的并行决定
+        put("canChallengeStack", JsonPrimitive(stackingChallengeSeat == seatId))
+        put("stackChallengeIn", JsonPrimitive(secondsLeft(stackingChallengeDeadlineAt)))
+        // 质疑点文案（两种模式都下发，前端照显示）。颜色用出牌前快照的旧色，
+        // 不能读已被 +4 改写的 currentColor —— 那会问错颜色。
+        put(
+            "challengeQuestion",
+            when {
+                challengerSeat == seatId -> JsonPrimitive(challengeAskText(wild4ChallengeColor))
+                stackingChallengeSeat == seatId -> JsonPrimitive(challengeAskText(stackingChallengeColor))
+                else -> JsonNull
+            }
+        )
         put("turnIn", JsonPrimitive(secondsLeft(turnDeadlineAt)))
 
-        // 自己手上有当前颜色的牌却打了 +4，被质疑就要反过来摸 4 —— 提示但不禁止
+        // 自己手上有当前颜色的牌却打了 +4，被质疑就要反过来吃罚 —— 提示但不禁止。
+        // 两种模式都可质疑（官方独占窗口 / 叠加并行窗口），所以不再排除叠加模式。
         put(
             "wild4Risky",
             JsonPrimitive(
-                started && !room.unoStacking && seatId == turnSeat &&
+                started && seatId == turnSeat &&
                     myHand.any { it.kind == KIND_WILD4 } && wild4LegalFor(seatId).not()
             )
         )
@@ -993,14 +1272,28 @@ class PlayUno(
 
     // ===== 文案小工具 =====
 
+    /**
+     * +4 质疑的说明文案。措辞必须讲清方向：质疑 = **指控**上家出 +4 那一刻手里**还有**
+     * [color] 的牌（那是违规），并说明两种裁决后果，别让玩家猜「到底查有还是查没有」。
+     * 颜色必须用出牌前的旧色（[wild4ChallengeColor] / [stackingChallengeColor]），
+     * 不能读已被改写的 currentColor。
+     */
+    private fun challengeAskText(color: String): String =
+        "质疑 = 指控上家出 +4 时手里【还有${colorLabel(color)}牌】（违规）。" +
+            "若查实：上家自己摸罚牌、你不摸；若查无：视为诬告，你多摸 2 张。"
+
     private fun cardLabel(card: UnoCard): String = when (card.kind) {
         KIND_NUM -> "${colorLabel(card.color)}${card.num}"
         KIND_SKIP -> "${colorLabel(card.color)}「跳过」"
         KIND_REVERSE -> "${colorLabel(card.color)}「反转」"
         KIND_DRAW2 -> "${colorLabel(card.color)}「+2」"
         KIND_WILD -> "「万能」"
-        else -> "「万能+4」"
+        KIND_WILD4 -> "「万能+4」"
+        KIND_TURTLE -> "${colorLabel(card.color)}「乌龟」"
+        else -> cardLabelFallback(card)
     }
+
+    private fun cardLabelFallback(card: UnoCard): String = card.kind
 
     private fun colorLabel(color: String): String = when (color) {
         COLOR_RED -> "红色"
@@ -1013,6 +1306,7 @@ class PlayUno(
     private fun kindLabel(kind: String): String = when (kind) {
         KIND_DRAW2 -> "+2"
         KIND_WILD4 -> "+4"
+        KIND_TURTLE -> "乌龟(+3)"
         else -> kind
     }
 
@@ -1124,6 +1418,15 @@ class PlayUno(
         const val KIND_WILD = "wild"
         const val KIND_WILD4 = "wild4"
 
+        /** 乌龟牌（非官方玩法）：同色可出，指定一名玩家摸 3 张。 */
+        const val KIND_TURTLE = "turtle"
+
+        /** 非官方玩法里乌龟牌的张数：每色各一张，共 4 张。 */
+        const val TURTLE_COUNT = 4
+
+        /** 乌龟牌罚摸张数。 */
+        const val TURTLE_DRAW = 3
+
         /** 摸牌的两种来由，见类注释第 2 条。 */
         const val DRAW_NO_PLAYABLE = "noPlayable"
         const val DRAW_VOLUNTARY = "voluntary"
@@ -1139,6 +1442,9 @@ class PlayUno(
 
         /** 质疑失败罚摸张数：4 张罚牌 + 2 张惩罚。 */
         const val CHALLENGE_FAIL_DRAW = 6
+
+        /** 叠加模式下质疑失败在累计罚牌之外追加的惩罚张数（官方模式那 2 张惩罚）。 */
+        const val CHALLENGE_PENALTY = 2
 
         /** 行动者全离线后先等这么久再代打 —— 留给刷新页面。 */
         private const val OFFLINE_GRACE_MS = 5_000L
@@ -1176,6 +1482,9 @@ enum class RejectCode {
 
     /** 本回合因无牌可出而摸牌，只能出刚摸到的那张。 */
     MUST_PLAY_DRAWN,
+
+    /** 手里只剩一张功能牌，不许直接打出，必须先摸牌（所有 UNO 局生效）。 */
+    LAST_CARD_FUNCTION,
 
     /** 颜色、数字、符号三者都不匹配。 */
     MISMATCH,

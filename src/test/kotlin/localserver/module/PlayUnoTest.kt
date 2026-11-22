@@ -52,7 +52,7 @@ class PlayUnoTest {
         room.hostSeat = "s0"
         val f = Play.Room::class.java.getDeclaredField("engine")
         f.isAccessible = true
-        f.set(room, PlayUno(Random(seed)))
+        f.set(room, PlayUno(Random(seed), shuffleSeats = false))
         room.engine.voteSettleDelayMs = 0
         return room
     }
@@ -185,6 +185,7 @@ class PlayUnoTest {
     @Test
     fun `start deals seven cards each and keeps the deck consistent`() {
         val room = startedRoom("甲", "乙", "丙")
+        room.unoStacking = false // 官方模式：108 张经典牌堆
         assertNull(engine(room).start(room))
         assertEquals("playing", room.engine.phase)
 
@@ -963,8 +964,9 @@ class PlayUnoTest {
     }
 
     @Test
-    fun `a final draw two still makes the next player draw before scoring`() {
+    fun `a draw two can only be played after an unlock draw when it is the last card`() {
         val room = startedRoom("甲", "乙")
+        room.unoStacking = false // 官方模式：+2 罚牌当场结清
         engine(room).start(room)
         rigTop(room, card(900, PlayUno.COLOR_RED, PlayUno.KIND_NUM, 7))
         engine(room).setHandForTest("s1", listOf(card(1, PlayUno.COLOR_RED, PlayUno.KIND_DRAW2)))
@@ -974,14 +976,23 @@ class PlayUnoTest {
         )
         turnTo(room, "s1")
 
+        // 新规则：最后一张功能牌（+2）不能直接打出，必须先摸牌
+        assertFailsWith<PlayError> { play(room, "s1", 1) }
+        assertEquals("playing", room.engine.phase)
+        // 解锁摸牌：末尾是下一张要摸的，放蓝 5（可出）。前面多塞几张保证 +2 罚摸够用
+        engine(room).setDrawPileForTest(listOf(
+            card(8, PlayUno.COLOR_GREEN, PlayUno.KIND_NUM, 2),
+            card(9, PlayUno.COLOR_YELLOW, PlayUno.KIND_NUM, 3),
+            card(7, PlayUno.COLOR_BLUE, PlayUno.KIND_NUM, 5)
+        ))
+        act(room, "s1", "draw")
+        assertEquals(2, engine(room).handOf("s1").size)
+
         val before = engine(room).handOf("s0").size
         play(room, "s1", 1)
-        assertEquals("finished", room.engine.phase)
-        // 最后一张是 +2：下家照常摸 2 张，并计入计分
-        assertEquals(before + 2, engine(room).handOf("s0").size, "最后一张 +2 也要罚摸")
-        val scores = stateOf(room, "s1")["scores"]!!.jsonObject
-        // 9 + 两张摸进来的牌：摸到什么都算进去，所以只断言「至少 9 分且包含罚摸的牌」
-        assertTrue(scores["s0"]!!.jsonPrimitive.int >= 9, "被罚摸的牌要计入计分")
+        // 打出 +2 后 s1 手里还有摸到的那张，不算胡牌，但 +2 的罚牌照常结算
+        assertEquals("playing", room.engine.phase)
+        assertEquals(before + 2, engine(room).handOf("s0").size, "+2 的罚摸照常生效")
     }
 
     // ===== 状态裁剪 =====
@@ -1081,11 +1092,12 @@ class PlayUnoTest {
     // ===== 配置 =====
 
     @Test
-    fun `stacking defaults to off and is reflected in state`() {
+    fun `unofficial mode is the default and is reflected in state`() {
         val room = startedRoom("甲", "乙")
         engine(room).start(room)
-        assertEquals(false, room.unoStacking, "默认应为官方模式")
-        assertEquals(false, stateOf(room, "s0").bool("stacking"))
+        assertEquals(true, room.unoStacking, "默认应为非官方玩法")
+        assertEquals(true, stateOf(room, "s0").bool("stacking"))
+        assertEquals(true, stateOf(room, "s0").bool("unofficial"))
     }
 
     // ===== 出牌合法性：唯一入口 rejectPlay =====

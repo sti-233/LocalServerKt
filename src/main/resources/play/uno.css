@@ -103,6 +103,9 @@
 .uno-card.playable:hover { transform: translateY(-8px); border-color: #fff; }
 .uno-card.dim { opacity: .55; }
 
+/* 乌龟牌：同色底 + 一圈醒目描边，和同色数字牌一眼可分 */
+.uno-card.turtle { border-color: #ffffffcc; box-shadow: 0 0 0 2px #00000055, 0 2px 6px #00000055; }
+
 .uno-color-btn { min-width: 52px; font-weight: 700; }
 .uno-color-btn.c-red { background: #d2251e; border-color: #d2251e; color: #fff; }
 .uno-color-btn.c-yellow { background: #e8b71a; border-color: #e8b71a; color: #1a1a1a; }

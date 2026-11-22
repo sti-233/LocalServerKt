@@ -6,6 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -39,7 +40,7 @@ class PlayUnoAiTest {
 
     /** 用固定种子替换引擎（牌堆与 AI 决策都可复现）。 */
     private fun seededEngine(room: Play.Room, seed: Long = 7L): PlayUno {
-        val e = PlayUno(Random(seed), aiFactory = { PlayUnoAi(Random(seed)) })
+        val e = PlayUno(Random(seed), aiFactory = { PlayUnoAi(Random(seed)) }, shuffleSeats = false)
         val f = Play.Room::class.java.getDeclaredField("engine")
         f.isAccessible = true
         f.set(room, e)
@@ -91,6 +92,70 @@ class PlayUnoAiTest {
         assertNotNull(move)
         assertEquals("play", move.action)
         assertEquals(1, move.data["cardId"]!!.jsonPrimitive.int)
+    }
+
+    @Test
+    fun `AI plays a turtle card with an explicit target instead of falling back to a draw`() {
+        val state = buildJsonObject {
+            put("phase", JsonPrimitive("playing"))
+            put("isMyTurn", JsonPrimitive(true))
+            put("mustChooseColor", JsonPrimitive(false))
+            put("mustDecide", JsonPrimitive(false))
+            put("pendingDraw", JsonPrimitive(0))
+            put("drawnId", JsonNull)
+            put("currentColor", JsonPrimitive("red"))
+            put("playable", buildJsonArray { add(JsonPrimitive(1)) })
+            put("hand", buildJsonArray {
+                add(buildJsonObject {
+                    put("id", JsonPrimitive(1))
+                    put("color", JsonPrimitive("red"))
+                    put("kind", JsonPrimitive("turtle"))
+                    put("num", JsonPrimitive(-1))
+                })
+            })
+            put("players", buildJsonArray {
+                add(buildJsonObject {
+                    put("id", JsonPrimitive("me")); put("me", JsonPrimitive(true))
+                    put("alive", JsonPrimitive(true)); put("spectating", JsonPrimitive(false))
+                })
+                add(buildJsonObject {
+                    put("id", JsonPrimitive("s1")); put("me", JsonPrimitive(false))
+                    put("alive", JsonPrimitive(true)); put("spectating", JsonPrimitive(false))
+                })
+                add(buildJsonObject {
+                    put("id", JsonPrimitive("s2")); put("me", JsonPrimitive(false))
+                    put("alive", JsonPrimitive(true)); put("spectating", JsonPrimitive(false))
+                })
+            })
+        }
+        val move = PlayUnoAi(Random(1)).decide(state)
+        assertNotNull(move)
+        assertEquals("play", move.action, "AI 应出乌龟牌而不是退化成摸牌")
+        assertEquals(1, move.data["cardId"]!!.jsonPrimitive.int)
+        val target = move.data["target"]?.jsonPrimitive?.contentOrNull
+        assertNotNull(target, "乌龟牌动作必须带 target")
+        assertTrue(target in setOf("s1", "s2"), "目标应是其他存活玩家，不能是自己：$target")
+    }
+
+    @Test
+    fun `player list follows the shuffled seat order instead of insertion order`() {
+        val r = newRoom()
+        addAi(r, "ai01")
+        addAi(r, "ai02")
+        val e = seededEngine(r, seed = 11L)
+        // 用默认（shuffleSeats=true）的引擎重新开局
+        val fresh = PlayUno(Random(11L))
+        val f = Play.Room::class.java.getDeclaredField("engine")
+        f.isAccessible = true
+        f.set(r, fresh)
+        assertNull(fresh.start(r))
+        // view 里的玩家顺序应与引擎内部 order 一致，而不是 room.seats 的插入序
+        val viewOrder = r.engine.view(r, "s0")["players"]!!.jsonArray.map {
+            it.jsonObject["id"]!!.jsonPrimitive.content
+        }
+        val engineOrder = fresh.seatOrder(r).toList()
+        assertEquals(engineOrder, viewOrder, "前端玩家列表应反映打乱后的出牌顺序")
+        assertEquals(3, viewOrder.size)
     }
 
     @Test
@@ -207,6 +272,7 @@ class PlayUnoAiTest {
     @Test
     fun `AI action goes through rejectPlay and never forges a card`() {
         val room = newRoom()
+        room.unoStacking = false // 官方模式：108 张，便于守恒断言
         val e = seededEngine(room)
         addAi(room)
         e.start(room)
@@ -312,6 +378,7 @@ class PlayUnoAiTest {
         val room = newRoom()
         val e = seededEngine(room)
         addAi(room)
+        room.unoStacking = false // 官方模式：罚牌当场结清，对局更容易收敛
         e.start(room)
 
         // 用固定种子驱动：AI 立即行动；人类回合用服务端代打摸牌过牌，交替推进直到有人出完。
@@ -321,19 +388,30 @@ class PlayUnoAiTest {
             if (e.currentTurn() == "ai01") {
                 e.tick(room)
             } else {
-                // 人类座位用摸牌过牌推进（模拟一个只会过牌的玩家）
+                // 人类座位模拟一个贪心玩家：有能出的牌就出掉，没牌才摸。
+                // （原先「每次先无条件摸牌」会把可出牌白白浪费在主动摸牌锁上，
+                //   手牌越攒越多、对局收敛不了 —— 那是测试驱动的缺陷，不是引擎问题。）
                 try {
-                    room.engine.action(room, "s0", "draw", JsonObject(emptyMap()))
-                    // 若摸到能出就出掉，推进对局
-                    val st = stateOf(room, "s0")
-                    val playable = st["playable"]?.jsonArray?.mapNotNull { it.jsonPrimitive.intOrNull }
+                    val before = stateOf(room, "s0")
+                    val playable = before["playable"]?.jsonArray?.mapNotNull { it.jsonPrimitive.intOrNull }
                     if (!playable.isNullOrEmpty()) {
                         room.engine.action(room, "s0", "play", buildJsonObject {
                             put("cardId", JsonPrimitive(playable.first()))
                             put("color", JsonPrimitive("red"))
                         })
                     } else {
-                        room.engine.action(room, "s0", "pass", JsonObject(emptyMap()))
+                        // 没牌可出才摸；摸完若回合还在（有可出的牌）就出掉
+                        room.engine.action(room, "s0", "draw", JsonObject(emptyMap()))
+                        if (e.currentTurn() == "s0") {
+                            val after = stateOf(room, "s0")
+                            val drawnPlayable = after["playable"]?.jsonArray?.mapNotNull { it.jsonPrimitive.intOrNull }
+                            if (!drawnPlayable.isNullOrEmpty()) {
+                                room.engine.action(room, "s0", "play", buildJsonObject {
+                                    put("cardId", JsonPrimitive(drawnPlayable.first()))
+                                    put("color", JsonPrimitive("red"))
+                                })
+                            }
+                        }
                     }
                 } catch (_: PlayError) { /* 摸不到牌等边界：下一拍再试 */ }
                 e.tick(room)

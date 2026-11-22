@@ -169,7 +169,7 @@ class PlayRouteTest {
             // 等待期还没有牌：手牌是空数组，顶牌是 null
             assertEquals(0, state["hand"]!!.jsonArray.size)
             assertTrue(state["top"] is JsonNull, "等待期不该有顶牌")
-            assertEquals(false, state["stacking"]!!.jsonPrimitive.boolean, "默认应为官方模式（不叠加）")
+            assertEquals(true, state["stacking"]!!.jsonPrimitive.boolean, "默认应为非官方玩法（叠加开）")
         }
     }
 
@@ -292,14 +292,15 @@ class PlayRouteTest {
             sendJson(frame("resume", "room" to "UNO1", "seat" to "g"))
             readUntil("joined")
             readUntil("state")
+            // 发与默认值（true）相反的值，才能验证「没被改成功」
             sendJson(buildJsonObject {
                 put("type", JsonPrimitive("action"))
                 put("action", JsonPrimitive("config"))
-                put("data", buildJsonObject { put("stacking", JsonPrimitive(true)) })
+                put("data", buildJsonObject { put("stacking", JsonPrimitive(false)) })
             })
             assertTrue(readUntil("err")["text"]!!.jsonPrimitive.content.contains("房主"))
         }
-        assertFalse(Play.rooms["UNO1"]!!.unoStacking, "非房主不该改成功")
+        assertTrue(Play.rooms["UNO1"]!!.unoStacking, "非房主不该改成功（仍保持默认非官方模式）")
     }
 
     @Test

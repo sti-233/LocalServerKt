@@ -76,7 +76,8 @@ class PlayUnoConfigTest {
         // 直接让引擎进 playing：`config` 的时机判断只看 phase，不看局是谁开的
         assertNull(room.engine.start(room), "两人即可开局")
         assertEquals("playing", room.engine.phase, "前置：房间必须在进行中")
-        assertFalse(room.unoStacking, "前置：默认是官方模式")
+        room.unoStacking = false // 默认已是非官方玩法；这里显式回到官方模式，验证被拒时状态不变
+        assertFalse(room.unoStacking, "前置：已显式设为官方模式")
 
         client.webSocket("/play/ws") {
             sendJson(frame("resume", "room" to "UNO1", "seat" to HOST))
@@ -109,7 +110,8 @@ class PlayUnoConfigTest {
             readUntil("joined")
             readUntil("state")
 
-            sendJson(configFrame(true))
+            // 发与默认值（true）相反的值，才能验证「没被改成功」
+            sendJson(configFrame(false))
             val err = readUntil("err")
             assertEquals(
                 "只有房主可以修改设置",
@@ -118,7 +120,7 @@ class PlayUnoConfigTest {
             )
         }
 
-        assertFalse(Play.rooms["UNO2"]!!.unoStacking, "非房主不该改成功")
+        assertTrue(Play.rooms["UNO2"]!!.unoStacking, "非房主不该改成功（仍保持默认非官方模式）")
     }
 
     /**

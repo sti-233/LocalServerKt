@@ -54,7 +54,7 @@ class PlayUnoSpecialCardsTest {
         val room = newRoom(*names)
         val f = Play.Room::class.java.getDeclaredField("engine")
         f.isAccessible = true
-        f.set(room, PlayUno(Random(seed)))
+        f.set(room, PlayUno(Random(seed), shuffleSeats = false))
         room.engine.voteSettleDelayMs = 0
         rigFirstFlipNumber(room.engine as PlayUno, names.size)
         assertNull((room.engine as PlayUno).start(room), "开局不应失败")
