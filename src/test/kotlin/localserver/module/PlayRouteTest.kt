@@ -351,12 +351,16 @@ class PlayRouteTest {
 
             // 别人的手牌只能以张数出现
             val counts = state["handCounts"]!!.jsonObject
-            // 自己的手牌数必须与 handCounts 里自己的数一致；不能硬编码 7 ——
-            // 首翻若是 +2，首个出牌者会摸 2 张，手牌就是 9 张。这条用例要验的是
-            // 「不泄漏别人手牌」，不是「恰好 7 张」。
+            // 自己的手牌数必须与 handCounts 里自己的数一致。
             val myCount = counts[seat]!!.jsonPrimitive.int
             assertEquals(myCount, state["hand"]!!.jsonArray.size)
-            assertEquals(7, counts["sX"]!!.jsonPrimitive.int, "没摸牌的玩家仍是 7 张")
+            // 不能硬编码 7：开局首翻若是 +2，首个出牌者（可能就是 sX）会先摸 2 张。
+            // 这条用例要验的是「不泄漏别人手牌」，不是「恰好 7 张」，
+            // 所以只断言张数在合法范围内（7 张起、可能因罚牌变多）。
+            assertTrue(
+                counts["sX"]!!.jsonPrimitive.int >= 7,
+                "每人都从 7 张起，只会因罚牌增多：$counts"
+            )
             // 顶牌必须有（这是开局翻出来的那张）
             assertTrue(state["top"] is JsonObject, "开局后必须有顶牌")
             // 任何地方都不许出现另一家手牌的列表

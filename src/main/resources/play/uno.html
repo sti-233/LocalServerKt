@@ -569,8 +569,9 @@
         /* ---------- 渲染：玩家列表 ---------- */
 
         /**
-         * 对局中用 UNO 自己的玩家列表：显示剩余张数与「轮到他」。
-         * 等待期仍用共用的 renderPlayers（它带房主踢人按钮）。
+         * UNO 自己的玩家列表：等待期也要显示它（对局中还要显示剩余张数与「轮到他」），
+         * 所以**不能**依赖 play.js 里那份共用 renderPlayers —— 房主踢人按钮的判据
+         * 必须在这里单独维护，否则就会出现「服务端允许踢 AI、页面上却没有按钮」。
          */
         function renderPlayersUno() {
             Play.clear(playersEl);
@@ -596,8 +597,12 @@
                 if (started && state.turnSeat === p.id) {
                     row.appendChild(Play.el('span', 'tag tag-role', '出牌中'));
                 }
+                if (p.ai) row.appendChild(Play.el('span', 'tag tag-ai', '机器人'));
                 if (p.online === false) row.appendChild(Play.el('span', 'tag', '离线'));
-                if (canKick && p.online === false && !p.me) {
+                // 能移出的是离线的人和 AI：AI 恒 online，按「只踢离线的」永远清不掉
+                // 一个加错的 AI。这一页有自己的玩家列表（要显示剩余张数与「轮到他」），
+                // 所以这条判据在 play.js 的共用 renderPlayers 之外还要单独维护一份。
+                if (canKick && !p.me && (p.ai || p.online === false)) {
                     var kick = Play.el('button', 'tag kick', '移出');
                     kick.type = 'button';
                     kick.onclick = function () {
