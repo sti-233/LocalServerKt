@@ -1,0 +1,797 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>UNO - Play</title>
+    <link rel="stylesheet" href="/resources/lib/theme.css">
+    <script src="/resources/lib/page-store.js"></script>
+    <script src="/resources/lib/theme.js"></script>
+    <script src="/resources/lib/play-prefs.js"></script>
+    <link rel="stylesheet" href="/resources/play/play.css">
+    <link rel="stylesheet" href="/resources/play/uno.css">
+</head>
+<body>
+
+<div class="topbar">
+    <div class="topbar-left">
+        <h1>🎴 UNO</h1>
+        <div class="room-chip hidden" id="roomChip">
+            <span class="room-chip-label">房号</span>
+            <strong class="room-id" id="roomId">----</strong>
+            <span class="room-title hidden" id="roomTitle"></span>
+            <button class="btn tiny" id="copyBtn" type="button">复制</button>
+        </div>
+        <span class="conn-text" id="phaseHint"></span>
+    </div>
+    <div class="topbar-right">
+        <a class="top-link" href="/resources/play/index.html">← 游戏大厅</a>
+        <span id="connDot" class="conn-dot wait" title="正在连接…"></span>
+    </div>
+</div>
+
+<div class="wrap">
+
+    <!-- ================= A. 大厅态 ================= -->
+    <div id="lobby">
+        <div class="lobby">
+            <div class="card">
+                <h3 class="card-title">创建房间</h3>
+                <div class="join-row">
+                    <input id="nameInput" class="text-input" placeholder="房间别名（可留空）" maxlength="20">
+                    <button id="createBtn" class="btn primary" type="button">创建房间</button>
+                </div>
+                <p class="card-hint">创建后把房号发给朋友。玩家的名字取自服务器用户列表。2~10 人，每人 7 张牌。</p>
+            </div>
+            <div class="card">
+                <h3 class="card-title">加入房间</h3>
+                <div class="join-row">
+                    <input id="roomInput" class="text-input" placeholder="房号，如 ABCD" maxlength="8">
+                    <button id="joinBtn" class="btn" type="button">加入</button>
+                </div>
+                <p class="card-hint">房号不区分大小写。</p>
+            </div>
+        </div>
+
+        <h2 class="page-title">房间列表</h2>
+        <div class="panel">
+            <div id="rooms" class="room-list"></div>
+        </div>
+    </div>
+
+    <!-- ================= B. 房间态 ================= -->
+    <div id="room" class="hidden">
+        <div id="banner" class="banner hidden"></div>
+        <div id="errBar" class="err-bar hidden"></div>
+
+        <div class="room-cols">
+            <div class="col side">
+                <div class="panel" id="mePanel"></div>
+
+                <div class="panel">
+                    <div class="sec-head">
+                        <span class="sec-title">玩家</span>
+                        <span class="sec-count" id="playerCount"></span>
+                    </div>
+                    <div id="players" class="players"></div>
+                </div>
+
+                <div class="panel hidden" id="hostPanel">
+                    <div class="sec-head">
+                        <span class="sec-title">房主管理</span>
+                        <span class="sec-count" id="hostPhase"></span>
+                    </div>
+                    <div id="hostBody" class="host-body"></div>
+
+                    <div class="field" id="stackField">
+                        <span class="field-label">叠加模式（房规：+2 接 +2、+4 接 +4 可累加）</span>
+                        <select id="stackSelect" class="text-input">
+                            <option value="0">关闭（官方：罚牌不可叠加）</option>
+                            <option value="1">开启（同类可叠加，跨类型不行）</option>
+                        </select>
+                        <p class="card-hint">官方规则不允许叠加，这是常见的房规开关。开局后不能再改。开启叠加时 +4 不再提供质疑 —— 那时它没有颜色限制，违例无从判定。</p>
+                    </div>
+                </div>
+            </div>
+
+            <div class="col main">
+                <div id="table" class="uno-table"></div>
+                <div id="acts" class="acts"></div>
+                <div id="log" class="log"></div>
+                <div class="chatbar">
+                    <input id="chatInput" class="text-input chat-input" placeholder="说点什么…" maxlength="200">
+                    <button id="sendBtn" class="btn primary" type="button">发送</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script src="/resources/play/play.js"></script>
+<script>
+    (function () {
+        'use strict';
+
+        var GAME = 'uno';
+
+        var state = null;
+        var room = '';
+        var mySeat = '';
+        var gotState = false;
+        var resumeTimer = null;
+        // 选了颜色但还没提交的万能牌 id（点牌 → 先选色 → 再出）
+        var pendingWildId = null;
+
+        var dot = Play.$('connDot');
+        var phaseHint = Play.$('phaseHint');
+        var roomChip = Play.$('roomChip');
+        var roomIdEl = Play.$('roomId');
+        var roomTitleEl = Play.$('roomTitle');
+        var lobbyEl = Play.$('lobby');
+        var roomEl = Play.$('room');
+        var bannerEl = Play.$('banner');
+        var errBar = Play.$('errBar');
+        var mePanel = Play.$('mePanel');
+        var playersEl = Play.$('players');
+        var playerCount = Play.$('playerCount');
+        var hostPanel = Play.$('hostPanel');
+        var hostBody = Play.$('hostBody');
+        var hostPhase = Play.$('hostPhase');
+        var stackField = Play.$('stackField');
+        var stackSelect = Play.$('stackSelect');
+        var logEl = Play.$('log');
+        var actsEl = Play.$('acts');
+        var tableEl = Play.$('table');
+        var chatInput = Play.$('chatInput');
+        var nameInput = Play.$('nameInput');
+        var roomInput = Play.$('roomInput');
+        var roomsEl = Play.$('rooms');
+
+        var STATUS_TEXT = { ok: '已连接', wait: '连接中…', down: '已断开，重连中…' };
+
+        var COLOR_NAMES = {
+            red: '红', yellow: '黄', green: '绿', blue: '蓝', wild: '万能'
+        };
+
+        /** 牌面文字。符号牌只给符号，数字牌给数字。 */
+        function faceOf(card) {
+            if (!card) return '?';
+            if (card.kind === 'skip') return '⊘';
+            if (card.kind === 'reverse') return '⇄';
+            if (card.kind === 'draw2') return '+2';
+            if (card.kind === 'wild') return '🎨';
+            if (card.kind === 'wild4') return '+4';
+            return String(card.num === undefined ? '' : card.num);
+        }
+
+        function faceTitle(card) {
+            if (!card) return '';
+            var name = COLOR_NAMES[card.color] || card.color;
+            var k = card.kind;
+            if (k === 'skip') return name + ' 跳过';
+            if (k === 'reverse') return name + ' 反转';
+            if (k === 'draw2') return name + ' +2';
+            if (k === 'wild') return '万能';
+            if (k === 'wild4') return '万能 +4';
+            return name + ' ' + card.num;
+        }
+
+        /* ---------- 公共小工具 ---------- */
+
+        function show(node, on) {
+            if (!node) return;
+            if (on) node.classList.remove('hidden');
+            else node.classList.add('hidden');
+        }
+
+        function showErr(text) {
+            if (!text) { show(errBar, false); return; }
+            errBar.textContent = String(text);
+            show(errBar, true);
+        }
+
+        function pickRoom() {
+            var v = (roomInput.value || '').replace(/\s+/g, '').toUpperCase();
+            if (!v) { Play.toast('先输入房号'); roomInput.focus(); return; }
+            Play.send({ type: 'join', room: v });
+        }
+
+        function roomTitleOf() {
+            return (nameInput.value || '').trim();
+        }
+
+        function playerMap() {
+            var map = {};
+            ((state && state.players) || []).forEach(function (p) { map[p.id] = p; });
+            return map;
+        }
+
+        function nameOf(id) {
+            if (!id) return '?';
+            var p = playerMap()[id];
+            return p && p.name ? p.name : String(id);
+        }
+
+        function offlineNames() {
+            var out = [];
+            ((state && state.players) || []).forEach(function (p) {
+                if (p.online === false) out.push(p.name || '玩家');
+            });
+            return out;
+        }
+
+        /* ---------- A. 大厅 ---------- */
+
+        function enterLobby() {
+            room = '';
+            state = null;
+            gotState = false;
+            pendingWildId = null;
+            show(lobbyEl, true);
+            show(roomEl, false);
+            show(roomChip, false);
+            phaseHint.textContent = '';
+            // 不清空房间列表：等服务端回新的 roomList 再覆盖，避免回大厅时闪空态
+            Play.send({ type: 'lobby' });
+        }
+
+        function goRoom(r) {
+            if (!r || !r.id) return;
+            if (r.game && r.game !== GAME) {
+                location.href = '/resources/play/' + r.game + '.html?room=' + encodeURIComponent(r.id);
+                return;
+            }
+            roomInput.value = String(r.id).toUpperCase();
+            pickRoom();
+        }
+
+        /* ---------- 渲染：我的信息 ---------- */
+
+        function addInfoRow(parent, key, val, extraCls) {
+            var row = Play.el('div', 'info-row');
+            row.appendChild(Play.el('span', 'info-key', key));
+            row.appendChild(Play.el('span', 'info-val' + (extraCls ? ' ' + extraCls : ''), val));
+            parent.appendChild(row);
+        }
+
+        function renderMe() {
+            Play.clear(mePanel);
+            if (!state) return;
+            addInfoRow(mePanel, '我的手牌：', (state.myCount || 0) + ' 张');
+            addInfoRow(mePanel, '当前颜色：', COLOR_NAMES[state.currentColor] || state.currentColor);
+            addInfoRow(mePanel, '出牌方向：', state.dir === -1 ? '逆序 ⟲' : '顺序 ⟳');
+            addInfoRow(mePanel, '抽牌堆：', (state.deckCount || 0) + ' 张');
+            if (state.pendingDraw > 0) {
+                addInfoRow(mePanel, '待摸罚牌：', state.pendingDraw + ' 张', 'role-wolf');
+            }
+            addInfoRow(mePanel, '规则：', state.stacking ? '叠加（房规）' : '官方（不可叠加）', 'dim');
+            if (state.hasAI) {
+                // 多 AI：只显示服务端派生的 aiCount，前端不自己数座位、不推规则
+                var n = state.aiCount || 1;
+                addInfoRow(mePanel, '模式：', '🤖 人机对战（' + n + ' 个 AI）', 'role-wolf');
+            }
+        }
+
+        /* ---------- 渲染：牌桌 ---------- */
+
+        function cardNode(card, opts) {
+            var o = opts || {};
+            var n = Play.el('div', 'uno-card c-' + (card.color || 'wild') +
+                (o.small ? ' small' : '') + (o.playable ? ' playable' : '') +
+                (o.dim ? ' dim' : ''));
+            n.appendChild(Play.el('span', 'uc-face', faceOf(card)));
+            if (o.small && card.kind === 'num') n.appendChild(Play.el('span', 'uc-corner', String(card.num)));
+            n.title = faceTitle(card);
+            return n;
+        }
+
+        function renderTable() {
+            Play.clear(tableEl);
+            if (!state) return;
+
+            // 左：抽牌堆；中：弃牌堆顶 + 当前颜色；右：待摸累计与回合
+            var left = Play.el('div', 'uno-slot');
+            left.appendChild(Play.el('div', 'slot-label', '抽牌堆'));
+            var deckBack = Play.el('div', 'uno-card back small');
+            left.appendChild(deckBack);
+            left.appendChild(Play.el('div', 'slot-sub', (state.deckCount || 0) + ' 张'));
+
+            var mid = Play.el('div', 'uno-slot');
+            mid.appendChild(Play.el('div', 'slot-label', '弃牌堆'));
+            if (state.top) {
+                mid.appendChild(cardNode({ color: state.top.color, kind: state.top.kind, num: state.top.num }, {}));
+            } else {
+                mid.appendChild(Play.el('div', 'uno-card empty'));
+            }
+            var colorChip = Play.el('span', 'color-chip c-' + (state.currentColor || 'wild'),
+                COLOR_NAMES[state.currentColor] || '');
+            mid.appendChild(colorChip);
+
+            var right = Play.el('div', 'uno-slot');
+            right.appendChild(Play.el('div', 'slot-label', '当前回合'));
+            var turnId = state.turnSeat;
+            right.appendChild(Play.el('div', 'slot-turn' + (turnId === mySeat ? ' me' : ''),
+                turnId === mySeat ? '轮到你出牌' : nameOf(turnId)));
+            if (state.pendingDraw > 0) {
+                right.appendChild(Play.el('div', 'slot-sub warn', '待摸 ' + state.pendingDraw + ' 张'));
+            }
+
+            tableEl.appendChild(left);
+            tableEl.appendChild(mid);
+            tableEl.appendChild(right);
+
+            // 我的手牌。**是否可出完全看服务端下发的 playable**，前端不自己比颜色数字。
+            var hand = Play.el('div', 'uno-hand');
+            var cards = (state.hand || []);
+            cards.forEach(function (c) {
+                var node = cardNode(c, { small: true, playable: c.playable === true });
+                if (c.playable === true) {
+                    node.onclick = function () { onPickCard(c); };
+                }
+                hand.appendChild(node);
+            });
+            tableEl.appendChild(hand);
+        }
+
+        /** 点手牌：普通牌直接出；万能/万能+4 先选颜色再出。 */
+        function onPickCard(c) {
+            if (!state || state.turnSeat !== mySeat) { Play.toast('还没轮到你'); return; }
+            if (c.kind === 'wild' || c.kind === 'wild4') {
+                pendingWildId = c.id;
+                renderActs();
+                Play.toast('先选一个颜色');
+                return;
+            }
+            sendPlay(c.id, null);
+        }
+
+        function sendPlay(cardId, color) {
+            var data = { cardId: cardId };
+            if (color) data.color = color;
+            if (!Play.action('play', data)) { Play.toast('未连接，操作没有发出去'); return; }
+            pendingWildId = null;
+        }
+
+        /* ---------- 渲染：动作区 ---------- */
+
+        function colorPicker() {
+            var card = Play.el('div', 'act-card');
+            card.appendChild(Play.el('div', 'act-title', '选择颜色'));
+            var row = Play.el('div', 'btn-row');
+            [['red', '红'], ['yellow', '黄'], ['green', '绿'], ['blue', '蓝']].forEach(function (pair) {
+                var b = Play.el('button', 'btn uno-color-btn c-' + pair[0], pair[1]);
+                b.type = 'button';
+                b.onclick = function () {
+                    // 开局首翻的万能由首个出牌者选色，走另一个动作名
+                    if (state && state.mustChooseColor) {
+                        Play.action('chooseColor', { color: pair[0] });
+                    } else {
+                        sendPlay(pendingWildId, pair[0]);
+                    }
+                };
+                row.appendChild(b);
+            });
+            if (!(state && state.mustChooseColor)) {
+                var cancel = Play.el('button', 'btn', '取消');
+                cancel.type = 'button';
+                cancel.onclick = function () { pendingWildId = null; renderActs(); };
+                row.appendChild(cancel);
+            }
+            card.appendChild(row);
+            return card;
+        }
+
+        function renderActs() {
+            Play.clear(actsEl);
+            if (!state) return;
+
+            if (state.phase === 'finished') {
+                var done = Play.el('div', 'act-card');
+                done.appendChild(Play.el('div', 'act-title',
+                    (state.winnerSeat === mySeat ? '🎉 你出完了所有手牌！' : nameOf(state.winnerSeat) + ' 出完了所有手牌')));
+                var scores = state.scores || {};
+                Object.keys(scores).forEach(function (sid) {
+                    done.appendChild(Play.el('div', 'act-hint',
+                        nameOf(sid) + '：' + scores[sid] + ' 分（剩余手牌）'));
+                });
+                actsEl.appendChild(done);
+                return;
+            }
+
+            // 开局首翻万能：首个出牌者必须先定色，别的都做不了
+            if (state.mustChooseColor) {
+                actsEl.appendChild(colorPicker());
+                actsEl.appendChild(Play.el('div', 'note', '开局翻出万能牌，请先选择继续的颜色。'));
+                return;
+            }
+
+            // 我刚点了万能还没选色
+            if (pendingWildId !== null) {
+                actsEl.appendChild(colorPicker());
+                return;
+            }
+
+            // 等我对 +4 表态
+            if (state.mustDecide) {
+                var decide = Play.el('div', 'act-card');
+                decide.appendChild(Play.el('div', 'act-title', '上家打出了万能 +4'));
+                decide.appendChild(Play.el('div', 'act-hint',
+                    state.challengeIn > 0
+                        ? ('接受就摸 4 张并失去回合；也可以质疑他的手牌。' + state.challengeIn + ' 秒后自动视为接受。')
+                        : '接受就摸 4 张并失去回合；也可以质疑他的手牌。'));
+                var row = Play.el('div', 'btn-row');
+                var accept = Play.el('button', 'btn', '接受，摸 4 张');
+                accept.type = 'button';
+                accept.onclick = function () { Play.action('acceptDraw'); };
+                row.appendChild(accept);
+                var chal = Play.el('button', 'btn primary', '质疑他');
+                chal.type = 'button';
+                chal.onclick = function () {
+                    if (!window.confirm('质疑失败要摸 6 张，确定吗？')) return;
+                    Play.action('challenge');
+                };
+                row.appendChild(chal);
+                decide.appendChild(row);
+                actsEl.appendChild(decide);
+                return;
+            }
+
+            if (state.turnSeat !== mySeat) {
+                actsEl.appendChild(Play.el('div', 'note', '等待 ' + nameOf(state.turnSeat) + ' 出牌…'));
+                return;
+            }
+
+            // 轮到我了
+            var mine = Play.el('div', 'act-card');
+            mine.appendChild(Play.el('div', 'act-title', '轮到你'));
+
+            if (state.pendingDraw > 0) {
+                mine.appendChild(Play.el('div', 'act-hint',
+                    '要接住 ' + state.pendingDraw + ' 张罚牌就打同类型的功能牌，否则只能摸牌。'));
+            }
+
+            var btns = Play.el('div', 'btn-row');
+            if (state.canDraw) {
+                var draw = Play.el('button', 'btn', state.pendingDraw > 0
+                    ? ('接不住，摸 ' + state.pendingDraw + ' 张')
+                    : '摸一张');
+                draw.type = 'button';
+                draw.onclick = function () { Play.action('draw'); };
+                btns.appendChild(draw);
+            }
+            if (state.canPass) {
+                var pass = Play.el('button', 'btn', '过牌');
+                pass.type = 'button';
+                pass.onclick = function () { Play.action('pass'); };
+                btns.appendChild(pass);
+            }
+            mine.appendChild(btns);
+
+            var hint = '';
+            if (state.drawnId !== null && state.drawnId !== undefined) {
+                hint = '本回合只能出刚摸到的那一张，出不了就点「过牌」。';
+            } else if ((state.playable || []).length === 0) {
+                hint = '你手上没有能出的牌，点「摸一张」。';
+            } else {
+                hint = '点亮起来的手牌出牌。';
+            }
+            mine.appendChild(Play.el('div', 'act-hint', hint));
+            if (state.wild4Risky) {
+                mine.appendChild(Play.el('div', 'act-hint',
+                    '注意：你手上还有当前颜色的牌，此时打 +4 被质疑就要自己摸 4 张。'));
+            }
+            actsEl.appendChild(mine);
+        }
+
+        /* ---------- 渲染：玩家列表 ---------- */
+
+        /**
+         * 对局中用 UNO 自己的玩家列表：显示剩余张数与「轮到他」。
+         * 等待期仍用共用的 renderPlayers（它带房主踢人按钮）。
+         */
+        function renderPlayersUno() {
+            Play.clear(playersEl);
+            var players = (state && state.players) || [];
+            if (!players.length) {
+                playersEl.appendChild(Play.el('div', 'empty', '还没有玩家'));
+                return;
+            }
+            var counts = (state && state.handCounts) || {};
+            var canKick = state && state.isHost && state.phase === 'waiting';
+            var started = state && state.phase !== 'waiting';
+
+            players.forEach(function (p) {
+                var row = Play.el('div', 'player' + (p.me ? ' me' : '') +
+                    (started && counts[p.id] === 0 ? ' dead' : ''));
+                row.appendChild(Play.el('span', 'p-name', p.name || '玩家'));
+
+                if (p.me) row.appendChild(Play.el('span', 'tag tag-me', '我'));
+                if (started) {
+                    row.appendChild(Play.el('span', 'tag tag-alive',
+                        (counts[p.id] === undefined ? 0 : counts[p.id]) + ' 张'));
+                }
+                if (started && state.turnSeat === p.id) {
+                    row.appendChild(Play.el('span', 'tag tag-role', '出牌中'));
+                }
+                if (p.online === false) row.appendChild(Play.el('span', 'tag', '离线'));
+                if (canKick && p.online === false && !p.me) {
+                    var kick = Play.el('button', 'tag kick', '移出');
+                    kick.type = 'button';
+                    kick.onclick = function () {
+                        if (!window.confirm('把 ' + (p.name || '该玩家') + ' 移出房间？')) return;
+                        Play.action('kick', { seat: p.id });
+                    };
+                    row.appendChild(kick);
+                }
+                playersEl.appendChild(row);
+            });
+        }
+
+        /* ---------- 渲染：横幅 ---------- */
+
+        function renderBanner() {
+            if (!state) { show(bannerEl, false); return; }
+            var text = '';
+            if (state.phase === 'finished') {
+                text = state.winnerSeat === mySeat
+                    ? '🎉 你赢了本局'
+                    : ('本局结束：' + nameOf(state.winnerSeat) + ' 获胜');
+            }
+            if (!text) { show(bannerEl, false); return; }
+            bannerEl.textContent = text;
+            bannerEl.className = 'banner' + (state.winnerSeat === mySeat ? ' win' : '');
+            show(bannerEl, true);
+        }
+
+        /* ---------- 渲染：房主管理 ---------- */
+
+        function hostButton(label, cls, fn) {
+            var b = Play.el('button', 'btn ' + (cls || ''), label);
+            b.type = 'button';
+            b.onclick = fn;
+            return b;
+        }
+
+        function renderHost() {
+            if (!state || !state.isHost) { show(hostPanel, false); return; }
+            show(hostPanel, true);
+            hostPhase.textContent = Play.phaseName(state.phase, GAME);
+
+            Play.clear(hostBody);
+            var phase = state.phase;
+
+            if (phase === 'waiting') {
+                // 叠加开关只能在等待期改：进行中改会让已经吃进去的罚牌无从解释
+                show(stackField, true);
+                if (document.activeElement !== stackSelect) {
+                    stackSelect.value = state.stacking ? '1' : '0';
+                }
+                // 人机对战入口：显隐完全由服务端派生的 canAddAI 决定，前端不判身份、不推规则。
+                // 发出的是 WS 裸消息 addAI（新增座位），不是 action 也不是 config。
+                if (state.canAddAI) {
+                    var aiBtn = hostButton('🤖 添加 AI 对手', '', function () {
+                        if (!Play.send({ type: 'addAI' })) {
+                            Play.toast('还没连上服务器，稍后再试');
+                        }
+                    });
+                    hostBody.appendChild(aiBtn);
+                }
+
+                if (state.canStart) {
+                    hostBody.appendChild(hostButton('开始游戏', 'primary', function () {
+                        Play.action('start');
+                    }));
+                } else {
+                    var off = offlineNames();
+                    if (off.length) {
+                        hostBody.appendChild(Play.el('div', 'act-hint', '等待上线：' + off.join('、')));
+                    } else {
+                        var n = 0;
+                        (state.players || []).forEach(function (p) { if (!p.spectating) n++; });
+                        if (n < 2) {
+                            hostBody.appendChild(Play.el('div', 'act-hint', '至少需要 2 名玩家'));
+                        } else if (n > 10) {
+                            hostBody.appendChild(Play.el('div', 'act-hint', '最多支持 10 名玩家'));
+                        }
+                    }
+                }
+            } else {
+                // 进行中不给改配置的入口 —— 服务端也会拒
+                show(stackField, false);
+                if (phase === 'finished') {
+                    hostBody.appendChild(hostButton('再开一局', 'primary', function () {
+                        Play.action('endGame');
+                    }));
+                }
+            }
+
+            var row = Play.el('div', 'btn-row');
+            var dis = Play.el('button', 'btn', '解散房间');
+            dis.type = 'button';
+            dis.onclick = function () {
+                if (!window.confirm('解散后房间会立刻消失，其他人会被踢回大厅。确定吗？')) return;
+                Play.send({ type: 'disband' });
+            };
+            row.appendChild(dis);
+            hostBody.appendChild(row);
+        }
+
+        /* ---------- 渲染总入口 ---------- */
+
+        function render() {
+            if (!state) return;
+            roomIdEl.textContent = room || state.room || '----';
+            if (state.title) {
+                roomTitleEl.textContent = state.title;
+                show(roomTitleEl, true);
+            } else {
+                show(roomTitleEl, false);
+            }
+            phaseHint.textContent = Play.phaseName(state.phase, GAME) +
+                (state.phase !== 'waiting' && state.phase !== 'finished'
+                    ? ' · 第 ' + (state.round || 1) + ' 局' : '');
+            renderMe();
+            renderPlayersUno();
+            playerCount.textContent = (state.players || []).length + ' 人';
+            renderTable();
+            renderActs();
+            renderHost();
+            renderBanner();
+            Play.renderLog(logEl, state.log);
+            Play.syncChatBar(chatInput, Play.$('sendBtn'), state);
+        }
+
+        /* ---------- 状态/事件 ---------- */
+
+        function applyJoined(msg) {
+            room = msg.room || room;
+            mySeat = msg.seat || mySeat;
+            if (room && mySeat) Play.setSeat(room, mySeat);
+            if (resumeTimer) { clearTimeout(resumeTimer); resumeTimer = null; }
+            show(lobbyEl, false);
+            show(roomEl, true);
+            show(roomChip, true);
+            roomIdEl.textContent = room;
+        }
+
+        function applyState(msg) {
+            room = msg.room || room;
+            mySeat = msg.seat || mySeat;
+            if (room && mySeat) Play.setSeat(room, mySeat);
+            state = msg.state || {};
+            gotState = true;
+            if (resumeTimer) { clearTimeout(resumeTimer); resumeTimer = null; }
+            // 选色面板只在「刚点了万能牌」或「开局要定色」时保留，其余一律收起，
+            // 否则换手后残留一个指向旧牌的选色面板
+            if (pendingWildId !== null) {
+                var stillThere = (state.hand || []).some(function (c) { return c.id === pendingWildId; });
+                if (!stillThere || state.turnSeat !== mySeat) pendingWildId = null;
+            }
+            show(lobbyEl, false);
+            show(roomEl, true);
+            show(roomChip, true);
+            showErr('');
+            render();
+        }
+
+        /* ---------- 连接 ---------- */
+
+        function onStatus(s) {
+            dot.className = 'conn-dot ' + s;
+            dot.title = STATUS_TEXT[s] || '';
+        }
+
+        function resumeOrLobby() {
+            var seat = room ? Play.getSeat(room) : '';
+            if (room && seat) {
+                mySeat = seat;
+                gotState = false;
+                Play.send({ type: 'resume', room: room, seat: seat });
+                if (resumeTimer) clearTimeout(resumeTimer);
+                resumeTimer = setTimeout(function () {
+                    resumeTimer = null;
+                    if (!gotState) {
+                        Play.clearSeat(room);
+                        Play.toast('房间已失效，回到大厅');
+                        enterLobby();
+                    }
+                }, 6000);
+            } else {
+                Play.send({ type: 'lobby' });
+            }
+        }
+
+        Play.connect({
+            onOpen: resumeOrLobby,
+            onJoined: applyJoined,
+            onState: applyState,
+            onRoomList: function (rooms) {
+                Play.renderRooms(roomsEl, rooms, goRoom);
+            },
+            onClosed: function (msg) {
+                showErr('');
+                Play.toast((msg && msg.text) || '房间已解散');
+                Play.clearSeat(room);
+                enterLobby();
+            },
+            onFatal: function (text) {
+                showErr(text);
+                Play.toast(text);
+                Play.clearSeat(room);
+                enterLobby();
+            },
+            onError: function (text) {
+                showErr(text);
+                Play.toast(text);
+            },
+            onStatus: onStatus
+        });
+
+        /* ---------- 交互绑定 ---------- */
+
+        Play.$('createBtn').onclick = function () {
+            if (!Play.send({ type: 'create', game: GAME, name: roomTitleOf() })) {
+                Play.toast('还没连上服务器，稍等一下');
+            }
+        };
+
+        Play.$('joinBtn').onclick = pickRoom;
+
+        roomInput.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') { e.preventDefault(); pickRoom(); }
+        });
+        nameInput.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') { e.preventDefault(); pickRoom(); }
+        });
+
+        Play.$('copyBtn').onclick = function () {
+            if (!room) return;
+            Play.copyText(room, function (ok) {
+                Play.toast(ok ? '房号已复制' : '复制失败，请手动复制');
+            });
+        };
+
+        stackSelect.onchange = function () {
+            Play.action('config', { stacking: stackSelect.value === '1' });
+        };
+
+        function sendChat() {
+            if (!Play.canChat(state)) { Play.toast('现在不能发言'); return; }
+            var text = (chatInput.value || '').trim();
+            if (!text) return;
+            if (!Play.chat(text, 'public')) {
+                Play.toast('未连接，消息没有发出');
+                return;
+            }
+            chatInput.value = '';
+        }
+
+        Play.$('sendBtn').onclick = sendChat;
+        chatInput.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') { e.preventDefault(); sendChat(); }
+        });
+
+        /* ---------- 启动 ---------- */
+
+        var q = {};
+        (location.search.replace(/^\?/, '') || '').split('&').forEach(function (kv) {
+            if (!kv) return;
+            var i = kv.indexOf('=');
+            var k = i < 0 ? kv : kv.slice(0, i);
+            var v = i < 0 ? '' : kv.slice(i + 1);
+            try { q[decodeURIComponent(k)] = decodeURIComponent(v.replace(/\+/g, ' ')); } catch (e) { q[k] = v; }
+        });
+
+        var urlRoom = (q.room || '').toUpperCase();
+        if (urlRoom) {
+            roomInput.value = urlRoom;
+            if (Play.getSeat(urlRoom)) {
+                room = urlRoom;
+            }
+        }
+
+        Play.renderRooms(roomsEl, null, goRoom);
+    })();
+</script>
+</body>
+</html>

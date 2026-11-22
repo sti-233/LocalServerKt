@@ -23,8 +23,14 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** 玩家操作被拒绝时抛这个，框架统一转成一条 `err` 帧。 */
-class PlayError(message: String) : Exception(message)
+/**
+ * 玩家操作被拒绝时抛这个，框架统一转成一条 `err` 帧。
+ *
+ * [code] 是可选的结构化原因码（T7 不可出原因数据契约）：斗地主出牌被拒时带上稳定码，
+ * 前端可按 code 给出明确原因提示；其他游戏/其他拒绝保持 null，帧里不出现该字段，
+ * 完全向后兼容。默认 null 让所有既有 `PlayError("文案")` 调用无需改动。
+ */
+class PlayError(message: String, val code: String? = null) : Exception(message)
 
 /**
  * 两个游戏共用的状态机骨架。
@@ -77,6 +83,18 @@ abstract class GameEngine(val game: String) {
     protected abstract val discussPhase: String
     protected abstract val votePhase: String
 
+    /**
+     * 本游戏是否走「发言 → 投票放逐」这条链（卧底、狼人杀为 true）。
+     *
+     * 为什么需要这个开关：发言推进流程挂在 [Play] 的 chat 分支上 —— 任何一条公共发言
+     * 都会调 [noteSpoken]，而它一旦发现全员发完就调 [beginVote] 把 `phase` 改成投票阶段。
+     * 这对社交推理游戏是对的，但对**卡牌游戏**（UNO）是致命的：玩家在牌桌上聊两句，
+     * 阶段就被推成「投票」，整局直接错乱。
+     *
+     * 默认 true，两个既有游戏一行都不用改；卡牌类游戏覆盖成 false 即可把整条链摘掉。
+     */
+    protected open val usesDiscussFlow: Boolean get() = true
+
     /** 开局。返回 null 表示成功，否则是要回给房主的错误文案。 */
     abstract fun start(room: Play.Room): String?
 
@@ -86,11 +104,18 @@ abstract class GameEngine(val game: String) {
     /** 目标玩家对观察者的可见身份；null 表示不公开。 */
     abstract fun visibleRole(room: Play.Room, viewer: String, target: String): String?
 
-    /** 投票结算后淘汰一个人（含判胜负、进入下一阶段）。 */
-    protected abstract fun eliminate(room: Play.Room, target: String): List<String>
+    /**
+     * 投票结算后淘汰一个人（含判胜负、进入下一阶段）。
+     *
+     * 默认抛错：没有投票环节的游戏（UNO）不该被迫写两个空桩 —— 空的 [eliminate]
+     * 在基类 [settleVote] 里被调到时会静默地「淘汰了但什么都没发生」，比抛错难查得多。
+     */
+    protected open fun eliminate(room: Play.Room, target: String): List<String> =
+        throw PlayError("本游戏没有投票环节")
 
-    /** 平票 / 全员弃票：本轮不淘汰，直接进下一阶段。 */
-    protected abstract fun skipVote(room: Play.Room, reason: String): List<String>
+    /** 平票 / 全员弃票：本轮不淘汰，直接进下一阶段。默认理由同上。 */
+    protected open fun skipVote(room: Play.Room, reason: String): List<String> =
+        throw PlayError("本游戏没有投票环节")
 
     /** 该座位能否看到某个 scope 的日志（`public` 恒可见，`wolves` 只给狼人）。 */
     open fun canSeeScope(room: Play.Room, seatId: String, scope: String): Boolean =
@@ -127,9 +152,15 @@ abstract class GameEngine(val game: String) {
         return if (online.isEmpty()) alive.toList() else online
     }
 
-    /** 还有谁没发言（用于 state.speakNeeded 与前端提示）。 */
+    /**
+     * 还有谁没发言（用于 state.speakNeeded 与前端提示）。
+     *
+     * 卡牌类游戏恒为空：它们不走发言推进流程，若照样返回名单，
+     * 前端会在牌桌上显示「还差 N 人发言」这种莫名其妙的提示。
+     */
     fun speakNeeded(room: Play.Room): List<String> =
-        if (phase == discussPhase) voters(room).filter { it !in spoken } else emptyList()
+        if (!usesDiscussFlow) emptyList()
+        else if (phase == discussPhase) voters(room).filter { it !in spoken } else emptyList()
 
     /** 还有谁没投票也没弃票。 */
     private fun voteNeeded(room: Play.Room): List<String> =
@@ -159,6 +190,8 @@ abstract class GameEngine(val game: String) {
      * 不额外做一个「我要发言」的按钮：多一个按钮就多一次「点了但没说话」的空转。
      */
     fun noteSpoken(room: Play.Room, seatId: String): List<String> {
+        // 卡牌类游戏没有「发言推动流程」这回事：直接返回，绝不能走到下面的 beginVote
+        if (!usesDiscussFlow) return emptyList()
         if (phase != discussPhase) return emptyList()
         if (seatId !in alive) return emptyList()
         if (!spoken.add(seatId)) return emptyList()
@@ -420,9 +453,28 @@ object Play {
     const val UNDERCOVER = "undercover"
     const val WEREWOLF = "werewolf"
 
+    /** 卡牌游戏。注意它是**回合制**的，不走「发言 → 投票」链路，见 [GameEngine.usesDiscussFlow]。 */
+    const val UNO = "uno"
+
+    /** 斗地主：三人局（1 真人 + 最多 2 AI）回合制牌类，同样不走「发言 → 投票」链路。 */
+    const val DOUDIZHU = "doudizhu"
+
+    /** 引擎认识的全部游戏名。新增游戏必须同时加进这里与 [Room.engine] 的 when。 */
+    val GAMES = setOf(UNDERCOVER, WEREWOLF, UNO, DOUDIZHU)
+
     private const val LOG_LIMIT = 100
     private const val IDLE_ROOM_MS = 10L * 60 * 1000
-    private const val MAX_SEATS = 16
+    internal const val MAX_SEATS = 16
+
+    /**
+     * 一间房最多放几个 AI。
+     *
+     * UNO 引擎上限 10 人（[PlayUno.MAX_PLAYERS]），房主这个真人固定占 1 席，
+     * 剩下 9 席都可以坐 AI。不另立新数字，直接沿用既有 10 人口径。
+     */
+    internal const val MAX_AI_PER_ROOM = 9
+
+    /** UNO 的人数上限是 10（官方口径），房间座位上限仍按 [MAX_SEATS] —— 引擎自己会校验。 */
 
     /** 房号字母表：去掉 0/O/1/I，念出来不会混。 */
     private const val CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -444,6 +496,14 @@ object Play {
         @Volatile var owner: String = ""
 
         @Volatile var online: Boolean = false
+
+        /**
+         * AI 座位标记。仅服务端用于「这是机器人，轮到它时由 tickOwn 代它决策」。
+         *
+         * 刻意**不参与** `nameOf`、也不单独下发给前端做身份判定 —— 前端只按服务端
+         * 下发的通用字段显示，避免它拿这个标记自行推规则或推身份。
+         */
+        @Volatile var isAI: Boolean = false
     }
 
     class Room(val id: String, val game: String) {
@@ -464,13 +524,31 @@ object Play {
          */
         val spectators = HashSet<String>()
 
+        /**
+         * 本房间的引擎。
+         *
+         * **不要用 `else ->` 兜底**：早先这里是 `else -> PlayWerewolf()`，结果是任何人
+         * 拿一个拼错的游戏名建房都会静默开出一个狼人杀房间 —— 不报错、也查不出为什么。
+         * 现在未知游戏一律抛 [PlayError]，[Play.doAction] 会把它转成一条 err 帧。
+         */
         val engine: GameEngine = when (game) {
             UNDERCOVER -> PlayUndercover()
-            else -> PlayWerewolf()
+            WEREWOLF -> PlayWerewolf()
+            UNO -> PlayUno()
+            DOUDIZHU -> PlayDoudizhu()
+            else -> throw PlayError("未知的游戏")
         }
 
         /** 卧底的房主配置，跨局保留（房主改一次就不必每局重设）。 */
         var undercoverCount: Int = 1
+
+        /**
+         * UNO 的叠加开关，跨局保留。false = 官方模式（+2/+4 均不可叠加传递）。
+         *
+         * 放在房间上而不是引擎里：它和 `undercoverCount` 一样是「房主改一次就一直生效」的
+         * 房间级设置，引擎每次开局都会重置自己的对局状态，不该把配置也一起清掉。
+         */
+        var unoStacking: Boolean = false
 
         /** 自定义词组：`[平民词, 卧底词]`，恰好两个。null 表示用内置随机词库。 */
         var customGroup: List<String>? = null
@@ -576,6 +654,8 @@ object Play {
             get("/play") { call.respondRedirect("/resources/play/index.html") }
             get("/play/undercover") { call.respondRedirect("/resources/play/undercover.html") }
             get("/play/werewolf") { call.respondRedirect("/resources/play/werewolf.html") }
+            get("/play/uno") { call.respondRedirect("/resources/play/uno.html") }
+            get("/play/doudizhu") { call.respondRedirect("/resources/play/doudizhu.html") }
         }
         playWs()
     }
@@ -616,10 +696,15 @@ object Play {
                 outbox.trySend(o.toString())
             }
 
-            fun err(text: String) {
+            /**
+             * 向客户端发一条错误帧。[code] 非空时附带结构化原因码（T7 不可出原因数据契约），
+             * 为空时帧结构保持原样 `{type,text}`，兼容所有既有调用。
+             */
+            fun err(text: String, code: String? = null) {
                 frame(buildJsonObject {
                     put("type", JsonPrimitive("err"))
                     put("text", JsonPrimitive(text))
+                    if (code != null) put("code", JsonPrimitive(code))
                 })
             }
 
@@ -673,7 +758,7 @@ object Play {
                         when (type) {
                             "create" -> {
                                 val game = obj["game"]?.jsonPrimitive?.contentOrNull ?: ""
-                                if (game != UNDERCOVER && game != WEREWOLF) throw PlayError("未知的游戏")
+                                if (game !in GAMES) throw PlayError("未知的游戏")
                                 // 这一栏现在填的是**房间别名**，不是玩家昵称
                                 val title = cleanName(obj["name"]?.jsonPrimitive?.contentOrNull, "")
                                 sweep()
@@ -796,12 +881,46 @@ object Play {
 
                             "lobby" -> {
                                 val filter = obj["game"]?.jsonPrimitive?.contentOrNull
-                                    ?.takeIf { it == UNDERCOVER || it == WEREWOLF }
+                                    ?.takeIf { it in GAMES }
                                 sweep()
                                 frame(buildJsonObject {
                                     put("type", JsonPrimitive("roomList"))
                                     put("rooms", roomListJson(filter))
                                 })
+                            }
+
+                            // 添加 AI 座位。这是 WS 消息类而非 game action —— 它创建的是
+                            // 座位，不是对局内的出牌动作，所以走独立的 type 而不是 action。
+                            // 约束：仅房主、仅 waiting、AI 数不超过 [MAX_AI_PER_ROOM]。
+                            "addAI" -> {
+                                val room = boundRoom?.let { rooms[it] } ?: throw PlayError("尚未加入房间")
+                                val seatId = boundSeat ?: throw PlayError("尚未加入房间")
+                                synchronized(room) {
+                                    if (room.hostSeat != seatId) throw PlayError("只有房主可以添加 AI")
+                                    if (room.game != UNO && room.game != DOUDIZHU) {
+                                        throw PlayError("只有 UNO 和斗地主支持人机对战")
+                                    }
+                                    if (room.engine.phase != "waiting") throw PlayError("游戏进行中不能添加 AI")
+                                    // 每个游戏的人数上限不同：UNO 引擎最多 10 人（房主 + 9 AI），
+                                    // 斗地主固定 3 人（房主 + 最多 2 AI）。按游戏取上限，不写死一个数字。
+                                    val maxAi = if (room.game == DOUDIZHU) 2 else MAX_AI_PER_ROOM
+                                    if (room.seats.values.count { it.isAI } >= maxAi) {
+                                        throw PlayError("本模式最多 $maxAi 个 AI")
+                                    }
+                                    if (room.seats.size >= MAX_SEATS) throw PlayError("房间已满")
+                                    val aiId = newSeatId()
+                                    val ai = Seat(aiId).also {
+                                        it.name = room.nextSeatName("AI")
+                                        it.owner = "ai:$aiId"
+                                        // AI 没有 WS 连接，但语义上它一直在场：恒 online=true，
+                                        // 既天然通过 start() 的全员在线校验，也不会被当成离线代打
+                                        it.online = true
+                                        it.isAI = true
+                                    }
+                                    room.seats[aiId] = ai
+                                    room.addLog("${room.nameOf(seatId)} 添加了 AI 对手 ${ai.name}")
+                                    broadcast(room)
+                                }
                             }
 
                             "action" -> {
@@ -843,7 +962,7 @@ object Play {
                             else -> throw PlayError("未知消息类型：$type")
                         }
                     } catch (e: PlayError) {
-                        err(e.message ?: "操作失败")
+                        err(e.message ?: "操作失败", e.code)
                     } catch (e: Exception) {
                         Logger.error("Play handle '$type' failed: ${e.message}")
                         err("服务端处理失败")
@@ -896,37 +1015,14 @@ object Play {
 
             "config" -> {
                 if (!isHost) throw PlayError("只有房主可以修改设置")
-                if (room.game != UNDERCOVER) throw PlayError("这个游戏没有可配置项")
                 if (engine.phase != "waiting") throw PlayError("游戏进行中不能修改设置")
-                data["undercover"]?.jsonPrimitive?.intOrNull?.let { k ->
-                    if (k !in 1..2) throw PlayError("卧底人数只能是 1 或 2")
-                    room.undercoverCount = k
-                    room.addLog("卧底人数设为 $k")
-                }
-                data["group"]?.jsonPrimitive?.contentOrNull?.let { raw ->
-                    if (raw.isBlank()) {
-                        room.customGroup = null
-                        room.addLog("已恢复使用内置随机词组，房主回到游戏")
-                    } else {
-                        val words = raw.split(Regex("[,，、\\s]+"))
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() }
-                            .distinct()
-                        // 自定义词组就是「平民词,卧底词」这一对，不再从中随机挑：
-                        // 房主设了三个词也不知道这局到底用哪两个，而且房主会下场观战
-                        if (words.size != 2) throw PlayError("自定义词组必须恰好两个：平民词,卧底词")
-                        if (words.any { it.length > 16 }) throw PlayError("每个词最长 16 个字符")
-                        room.customGroup = words
-                        // 词组本身就是这一局的答案，绝不能写进房间日志 ——
-                        // 日志是广播给全场每一帧的，写进去等于开局就摊牌
-                        room.addLog("房主设置了自定义词组，接下来的对局由房主观战")
-                    }
-                }
-                data["blank"]?.jsonPrimitive?.intOrNull?.let { n ->
-                    if (n < 0) throw PlayError("空白人数不能为负")
-                    if (n > 4) throw PlayError("空白人数最多 4 个")
-                    room.blankCount = n
-                    room.addLog(if (n == 0) "不设空白玩家" else "空白玩家设为 $n 个")
+                // 按游戏分派：卧底有词组/的人数，UNO 有叠加开关，狼人杀没有可配置项。
+                // 早先这里是 `if (room.game != UNDERCOVER) throw`，等于以后每加一个
+                // 带配置的游戏都得回来改这一处 —— 分派写清楚，新游戏各管各的。
+                when (room.game) {
+                    UNDERCOVER -> configUndercover(room, data)
+                    UNO -> configUno(room, data)
+                    else -> throw PlayError("这个游戏没有可配置项")
                 }
             }
 
@@ -953,6 +1049,57 @@ object Play {
             }
 
             else -> engine.action(room, seatId, action, data).forEach { room.addLog(it) }
+        }
+    }
+
+    /** 卧底房间的配置：卧底人数、自定义词组、空白人数。 */
+    private fun configUndercover(room: Room, data: JsonObject) {
+        data["undercover"]?.jsonPrimitive?.intOrNull?.let { k ->
+            if (k !in 1..2) throw PlayError("卧底人数只能是 1 或 2")
+            room.undercoverCount = k
+            room.addLog("卧底人数设为 $k")
+        }
+        data["group"]?.jsonPrimitive?.contentOrNull?.let { raw ->
+            if (raw.isBlank()) {
+                room.customGroup = null
+                room.addLog("已恢复使用内置随机词组，房主回到游戏")
+            } else {
+                val words = raw.split(Regex("[,，、\\s]+"))
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                // 自定义词组就是「平民词,卧底词」这一对，不再从中随机挑：
+                // 房主设了三个词也不知道这局到底用哪两个，而且房主会下场观战
+                if (words.size != 2) throw PlayError("自定义词组必须恰好两个：平民词,卧底词")
+                if (words.any { it.length > 16 }) throw PlayError("每个词最长 16 个字符")
+                room.customGroup = words
+                // 词组本身就是这一局的答案，绝不能写进房间日志 ——
+                // 日志是广播给全场每一帧的，写进去等于开局就摊牌
+                room.addLog("房主设置了自定义词组，接下来的对局由房主观战")
+            }
+        }
+        data["blank"]?.jsonPrimitive?.intOrNull?.let { n ->
+            if (n < 0) throw PlayError("空白人数不能为负")
+            if (n > 4) throw PlayError("空白人数最多 4 个")
+            room.blankCount = n
+            room.addLog(if (n == 0) "不设空白玩家" else "空白玩家设为 $n 个")
+        }
+    }
+
+    /**
+     * UNO 房间的配置：只有叠加开关。
+     *
+     * 官方口径里 +2/+4 **都不可叠加**，叠加是房规。默认关着，房主想开就开 ——
+     * 这也是为什么它是个开关而不是唯一实现：两种玩法在国内都常见。
+     */
+    private fun configUno(room: Room, data: JsonObject) {
+        data["stacking"]?.jsonPrimitive?.let { el ->
+            val flag = el.booleanOrNull ?: throw PlayError("stacking 必须是 true 或 false")
+            room.unoStacking = flag
+            room.addLog(
+                if (flag) "已开启叠加模式：+2 接 +2、+4 接 +4 可累加（跨类型一律拒绝）"
+                else "已关闭叠加模式：按官方口径，+2 与 +4 均不可叠加"
+            )
         }
     }
 

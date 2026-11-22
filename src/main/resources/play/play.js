@@ -135,7 +135,9 @@
                 fire('onFatal', msg.text || '该座位已在别的页面登录');
                 return;
             }
-            fire('onError', msg.text || '出错了');
+            // 第二个参数透传结构化原因码（T7 不可出原因契约）：
+            // 只有斗地主页的 onError 会读它；其它游戏的 onError 只收一个参数，天然忽略第二个。
+            fire('onError', msg.text || '出错了', msg.code);
         }
     }
 
@@ -255,7 +257,7 @@
     }
 
     /* ================= 文案 ================= */
-    var GAME_NAMES = { undercover: '谁是卧底', werewolf: '狼人杀' };
+    var GAME_NAMES = { undercover: '谁是卧底', werewolf: '狼人杀', uno: 'UNO', doudizhu: '斗地主' };
 
     function gameName(g) {
         return GAME_NAMES[g] || '游戏';
@@ -271,7 +273,19 @@
         finished: '已结束'
     };
 
-    function phaseName(p) {
+    /**
+     * 阶段文案。
+     *
+     * `playing` 在卧底局里是「讨论中」，但 UNO 的对局中也叫 `playing` —— 不区分游戏的话
+     * 大厅会把一局正在打的 UNO 显示成「讨论中」，玩家会以为在等谁发言。
+     * [game] 是可选参数：不传就保持原来的行为，既有页面不用改。
+     */
+    function phaseName(p, game) {
+        if (game === 'uno' && p === 'playing') return '对局中';
+        if (game === 'doudizhu') {
+            if (p === 'bidding') return '叫分中';
+            if (p === 'playing') return '出牌中';
+        }
         return PHASE_NAMES[p] || (p || '');
     }
 
@@ -430,7 +444,7 @@
             // 房间别名（创建时填的那一栏）：没有就用游戏名，别留一个空位
             if (r.title) b.appendChild(el('span', 'ri-title', r.title));
             b.appendChild(el('span', 'ri-game', gameName(r.game)));
-            var meta = (r.players || 0) + ' 人 · ' + phaseName(r.phase);
+            var meta = (r.players || 0) + ' 人 · ' + phaseName(r.phase, r.game);
             b.appendChild(el('span', 'ri-meta', meta));
             b.onclick = function () { if (onPick) onPick(r); };
             node.appendChild(b);

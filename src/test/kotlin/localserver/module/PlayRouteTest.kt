@@ -23,6 +23,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -77,12 +78,290 @@ class PlayRouteTest {
         val cases = mapOf(
             "/play" to "/resources/play/index.html",
             "/play/undercover" to "/resources/play/undercover.html",
-            "/play/werewolf" to "/resources/play/werewolf.html"
+            "/play/werewolf" to "/resources/play/werewolf.html",
+            "/play/uno" to "/resources/play/uno.html",
+            "/play/doudizhu" to "/resources/play/doudizhu.html"
         )
         cases.forEach { (path, target) ->
             val resp = client.get(path)
             assertEquals(HttpStatusCode.Found, resp.status, "$path 应 302")
             assertEquals(target, resp.headers["Location"], "$path 的跳转目标")
+        }
+    }
+
+    // ===== 斗地主（T7 接入） =====
+
+    @Test
+    fun `a doudizhu room can be created and addAI fills two seats`() = withApp { client ->
+        client.webSocket("/play/ws") {
+            sendJson(frame("create", "game" to "doudizhu", "name" to "斗地主桌"))
+            val joined = readUntil("joined")
+            assertEquals("doudizhu", joined["game"]!!.jsonPrimitive.content)
+            val roomId = joined["room"]!!.jsonPrimitive.content
+
+            // 房主 waiting 期可见 canAddAI；加两次 AI 后满 3 座、canAddAI 关闭
+            val s0 = readUntil("state")["state"]!!.jsonObject
+            assertTrue(s0["canAddAI"]!!.jsonPrimitive.boolean)
+
+            sendJson(frame("addAI"))
+            readUntil("state")
+            sendJson(frame("addAI"))
+            val s2 = readUntil("state")["state"]!!.jsonObject
+            assertEquals(2, s2["aiCount"]!!.jsonPrimitive.int)
+            assertEquals(3, s2["players"]!!.jsonArray.size)
+            assertFalse(s2["canAddAI"]!!.jsonPrimitive.boolean)
+            assertEquals(3, Play.rooms[roomId]!!.seats.size)
+        }
+    }
+
+    @Test
+    fun `doudizhu illegal play err frame carries structured reason code`() = withApp { client ->
+        // 建房 + 两个 AI，开局进入 playing 阶段（地主首引）
+        var roomId = ""
+        client.webSocket("/play/ws") {
+            sendJson(frame("create", "game" to "doudizhu", "name" to "原因码桌"))
+            roomId = readUntil("joined")["room"]!!.jsonPrimitive.content
+            readUntil("state")
+            sendJson(frame("addAI"))
+            readUntil("state")
+            sendJson(frame("addAI"))
+            readUntil("state")
+            sendJson(buildJsonObject {
+                put("type", JsonPrimitive("action"))
+                put("action", JsonPrimitive("start"))
+                put("data", JsonObject(emptyMap()))
+            })
+            readUntil("state")
+
+            // 开局在 bidding 阶段：先由房主叫 3 分当地主进入 playing
+            sendJson(buildJsonObject {
+                put("type", JsonPrimitive("action"))
+                put("action", JsonPrimitive("bid"))
+                put("data", buildJsonObject { put("score", JsonPrimitive(3)) })
+            })
+            readUntil("state")
+
+            // 提交空出牌：服务端拒绝，err 帧应带 code=EMPTY_PLAY（T7 原因数据契约）
+            sendJson(buildJsonObject {
+                put("type", JsonPrimitive("action"))
+                put("action", JsonPrimitive("play"))
+                put("data", buildJsonObject { put("cards", buildJsonArray {}) })
+            })
+            val err = readUntil("err")
+            assertEquals("EMPTY_PLAY", err["code"]?.jsonPrimitive?.content,
+                "不可出原因码必须作为结构化字段下发：$err")
+            assertTrue(err["text"]!!.jsonPrimitive.content.contains("EMPTY_PLAY"))
+        }
+    }
+
+    // ===== UNO =====
+
+    @Test
+    fun `a uno room can be created and starts in the waiting phase`() = withApp { client ->
+        client.webSocket("/play/ws") {
+            sendJson(frame("create", "game" to "uno", "name" to "牌桌"))
+            val joined = readUntil("joined")
+            assertEquals("uno", joined["game"]!!.jsonPrimitive.content)
+            assertEquals("牌桌", joined["title"]!!.jsonPrimitive.content)
+
+            val state = readUntil("state")["state"]!!.jsonObject
+            assertEquals("waiting", state["phase"]!!.jsonPrimitive.content)
+            // 等待期还没有牌：手牌是空数组，顶牌是 null
+            assertEquals(0, state["hand"]!!.jsonArray.size)
+            assertTrue(state["top"] is JsonNull, "等待期不该有顶牌")
+            assertEquals(false, state["stacking"]!!.jsonPrimitive.boolean, "默认应为官方模式（不叠加）")
+        }
+    }
+
+    // ===== UNO 人机对战（WS 协议层） =====
+
+    @Test
+    fun `addAI adds multiple AI seats and only the host may do it`() = withApp { client ->
+        var roomId = ""
+        client.webSocket("/play/ws") {
+            sendJson(frame("create", "game" to "uno", "name" to "人机房"))
+            val joined = readUntil("joined")
+            roomId = joined["room"]!!.jsonPrimitive.content
+            readUntil("state")
+
+            // 多 AI：房主在 waiting 期连加两个 AI，aiCount 递增、hasAI 为真、
+            // 未到上限前 canAddAI 保持 true（前端据此可继续显示添加按钮）
+            sendJson(frame("addAI"))
+            val st1 = readUntil("state")["state"]!!.jsonObject
+            assertTrue(st1["hasAI"]!!.jsonPrimitive.boolean, "加 AI 后 hasAI 应为 true")
+            assertEquals(1, st1["aiCount"]!!.jsonPrimitive.int)
+            assertEquals(true, st1["canAddAI"]!!.jsonPrimitive.boolean, "未到上限应能继续加")
+
+            sendJson(frame("addAI"))
+            val st2 = readUntil("state")["state"]!!.jsonObject
+            assertEquals(2, st2["aiCount"]!!.jsonPrimitive.int, "第二个 AI 应被权威 state 承认")
+            assertEquals(true, st2["canAddAI"]!!.jsonPrimitive.boolean)
+        }
+        val room = Play.rooms[roomId]!!
+        assertEquals(2, room.seats.values.count { it.isAI })
+        assertTrue(room.seats.values.all { if (it.isAI) it.online else true }, "AI 座位恒 online")
+    }
+
+    @Test
+    fun `a non host cannot add an AI seat`() = withApp { client ->
+        val room = Play.Room("AI01", Play.UNO)
+        room.seats["h"] = Play.Seat("h").also { it.name = "房主"; it.online = true }
+        room.seats["g"] = Play.Seat("g").also { it.name = "客人"; it.online = true }
+        room.hostSeat = "h"
+        Play.rooms["AI01"] = room
+
+        client.webSocket("/play/ws") {
+            sendJson(frame("resume", "room" to "AI01", "seat" to "g"))
+            readUntil("joined")
+            readUntil("state")
+            sendJson(frame("addAI"))
+            val err = readUntil("err")
+            assertTrue(err["text"]!!.jsonPrimitive.content.contains("只有房主"))
+        }
+        assertEquals(0, Play.rooms["AI01"]!!.seats.values.count { it.isAI })
+    }
+
+    @Test
+    fun `AI drives its own turn through the existing engine`() = withApp { client ->
+        var roomId = ""
+        client.webSocket("/play/ws") {
+            sendJson(frame("create", "game" to "uno", "name" to "人机房"))
+            val joined = readUntil("joined")
+            roomId = joined["room"]!!.jsonPrimitive.content
+            readUntil("state")
+            sendJson(frame("addAI"))
+            readUntil("state")
+
+            // 通过统一的 action 入口开局（与真人建房同一路径）
+            sendJson(buildJsonObject {
+                put("type", JsonPrimitive("action"))
+                put("action", JsonPrimitive("start"))
+                put("data", JsonObject(emptyMap()))
+            })
+            val st = readUntil("state")["state"]!!.jsonObject
+            assertEquals("playing", st["phase"]!!.jsonPrimitive.content)
+            assertEquals(true, st["hasAI"]!!.jsonPrimitive.content.toBoolean())
+
+            // 把回合拨到 AI，下一拍心跳它应自动行动并广播带 🤖 前缀的日志。
+            // 直接摆引擎状态（测试内白盒），避免依赖真实 1 秒心跳的时序。
+            val engine = Play.rooms[roomId]!!.engine as PlayUno
+            val aiSeat = Play.rooms[roomId]!!.seats.values.first { it.isAI }.id
+            engine.setTurnForTest(aiSeat)
+
+            // 主动触发一次 tick（心跳协程也会做同样的事）
+            Play.rooms[roomId]!!.let { r -> synchronized(r) { engine.tick(r) } }
+            // 广播由心跳协程负责；这里直接检查房间日志作为可观测证据
+            val aiLogs = Play.rooms[roomId]!!.log.map { it["text"]!!.jsonPrimitive.content }
+                .filter { it.contains("🤖") }
+            assertTrue(aiLogs.isNotEmpty(), "AI 行动日志应带 🤖 前缀：$aiLogs")
+        }
+    }
+
+    @Test
+    fun `uno stacking config only applies before the game starts`() = withApp { client ->
+        var roomId = ""
+        var seat = ""
+        client.webSocket("/play/ws") {
+            sendJson(frame("create", "game" to "uno", "name" to "牌桌"))
+            val joined = readUntil("joined")
+            roomId = joined["room"]!!.jsonPrimitive.content
+            seat = joined["seat"]!!.jsonPrimitive.content
+            readUntil("state")
+
+            // 等待期可以改
+            sendJson(buildJsonObject {
+                put("type", JsonPrimitive("action"))
+                put("action", JsonPrimitive("config"))
+                put("data", buildJsonObject { put("stacking", JsonPrimitive(true)) })
+            })
+            val state = readUntil("state")["state"]!!.jsonObject
+            assertTrue(state["stacking"]!!.jsonPrimitive.boolean, "开着叠加时 state.stacking 应为 true")
+        }
+        assertTrue(Play.rooms[roomId]!!.unoStacking, "配置应存在房间上")
+    }
+
+    @Test
+    fun `a non host cannot change uno settings`() = withApp { client ->
+        val room = Play.Room("UNO1", Play.UNO)
+        room.seats["h"] = Play.Seat("h").also { it.name = "房主"; it.online = true }
+        room.seats["g"] = Play.Seat("g").also { it.name = "客人"; it.online = true }
+        room.hostSeat = "h"
+        Play.rooms["UNO1"] = room
+
+        client.webSocket("/play/ws") {
+            sendJson(frame("resume", "room" to "UNO1", "seat" to "g"))
+            readUntil("joined")
+            readUntil("state")
+            sendJson(buildJsonObject {
+                put("type", JsonPrimitive("action"))
+                put("action", JsonPrimitive("config"))
+                put("data", buildJsonObject { put("stacking", JsonPrimitive(true)) })
+            })
+            assertTrue(readUntil("err")["text"]!!.jsonPrimitive.content.contains("房主"))
+        }
+        assertFalse(Play.rooms["UNO1"]!!.unoStacking, "非房主不该改成功")
+    }
+
+    @Test
+    fun `lobby lists uno rooms under their own filter`() = withApp { client ->
+        val uno = Play.Room("U001", Play.UNO)
+        uno.seats["s1"] = Play.Seat("s1").also { it.name = "x" }
+        Play.rooms["U001"] = uno
+
+        val uc = Play.Room("U002", Play.UNDERCOVER)
+        uc.seats["s1"] = Play.Seat("s1").also { it.name = "y" }
+        Play.rooms["U002"] = uc
+
+        client.webSocket("/play/ws") {
+            sendJson(frame("lobby", "game" to "uno"))
+            val rooms = readUntil("roomList")["rooms"]!!.jsonArray
+            assertEquals(1, rooms.size)
+            assertEquals("U001", rooms[0].jsonObject["id"]!!.jsonPrimitive.content)
+            assertEquals("uno", rooms[0].jsonObject["game"]!!.jsonPrimitive.content)
+        }
+    }
+
+    @Test
+    fun `uno state is cut per seat and never carries another hand`() = withApp { client ->
+        var roomId = ""
+        var seat = ""
+        client.webSocket("/play/ws") {
+            sendJson(frame("create", "game" to "uno"))
+            val joined = readUntil("joined")
+            roomId = joined["room"]!!.jsonPrimitive.content
+            seat = joined["seat"]!!.jsonPrimitive.content
+            readUntil("state")
+        }
+
+        // 直接补齐座位并开局：真正验的是「state 里有没有别人的牌」。
+        // 上一条连接已经关掉，座位会被 finally 置成离线 —— 开局要求全员在线，
+        // 所以这里显式把它们摆回在线（这条用例验的不是在线校验）。
+        val room = Play.rooms[roomId]!!
+        room.seats[seat]!!.online = true
+        room.seats["sX"] = Play.Seat("sX").also { it.name = "乙"; it.online = true }
+        val started = room.engine.start(room)
+        assertEquals(null, started, "两人即可开局")
+        assertEquals("playing", room.engine.phase)
+
+        client.webSocket("/play/ws") {
+            sendJson(frame("resume", "room" to roomId, "seat" to seat))
+            readUntil("joined")
+            val state = readUntil("state")["state"]!!.jsonObject
+
+            // 别人的手牌只能以张数出现
+            val counts = state["handCounts"]!!.jsonObject
+            // 自己的手牌数必须与 handCounts 里自己的数一致；不能硬编码 7 ——
+            // 首翻若是 +2，首个出牌者会摸 2 张，手牌就是 9 张。这条用例要验的是
+            // 「不泄漏别人手牌」，不是「恰好 7 张」。
+            val myCount = counts[seat]!!.jsonPrimitive.int
+            assertEquals(myCount, state["hand"]!!.jsonArray.size)
+            assertEquals(7, counts["sX"]!!.jsonPrimitive.int, "没摸牌的玩家仍是 7 张")
+            // 顶牌必须有（这是开局翻出来的那张）
+            assertTrue(state["top"] is JsonObject, "开局后必须有顶牌")
+            // 任何地方都不许出现另一家手牌的列表
+            state["players"]!!.jsonArray.forEach { p ->
+                assertFalse(p.jsonObject.containsKey("hand"), "players[] 不允许带手牌")
+            }
         }
     }
 

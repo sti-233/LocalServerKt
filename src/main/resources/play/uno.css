@@ -1,0 +1,131 @@
+/**
+ * UNO 对局页的牌面样式。
+ *
+ * **这是 theme.css「全站唯一颜色来源」的一处刻意豁免**：红/黄/绿/蓝是**游戏对象本身的
+ * 颜色**（UNO 的规则就是「匹配颜色」），不是主题色 —— 夜间模式下把红牌换成灰牌，
+ * 玩家就没法靠颜色认牌了。所以这里用字面 hex，且不向 `:root` 添加任何变量，
+ * 以免污染主题体系。
+ *
+ * 黄牌用深色字：纯白字压亮黄只有 1.9:1，看不清。
+ */
+
+/* ---------- 牌桌 ---------- */
+
+.uno-table {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--card);
+}
+
+.uno-slot {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    margin-right: 18px;
+    min-width: 78px;
+}
+
+.slot-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.slot-sub { font-size: 11px; color: var(--muted); margin-top: 4px; }
+.slot-sub.warn { color: var(--danger); font-weight: 600; }
+.slot-turn { font-size: 13px; font-weight: 600; text-align: center; }
+.slot-turn.me { color: var(--accent); }
+
+.color-chip {
+    margin-top: 6px;
+    padding: 1px 8px;
+    border-radius: 10px;
+    font-size: 11px;
+    font-weight: 700;
+    /* 深字压亮色，保证可读 */
+    color: #1a1a1a;
+}
+
+/* ---------- 牌 ---------- */
+
+.uno-card {
+    position: relative;
+    width: 54px;
+    height: 78px;
+    border-radius: 8px;
+    border: 2px solid #ffffff33;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #fff;
+    font-weight: 800;
+    font-size: 20px;
+    user-select: none;
+    box-shadow: 0 1px 3px #00000033;
+}
+
+.uno-card.small { width: 48px; height: 68px; font-size: 17px; }
+.uno-card .uc-face { line-height: 1; }
+.uno-card.small .uc-corner {
+    position: absolute;
+    left: 4px;
+    bottom: 3px;
+    font-size: 10px;
+    opacity: .85;
+}
+
+/* 抽牌堆的背面：纯深色带斜纹，不代表任何颜色 */
+.uno-card.back {
+    background:
+        repeating-linear-gradient(45deg, #2b2b2b 0 6px, #3a3a3a 6px 12px);
+    border-color: #00000055;
+}
+.uno-card.empty { background: var(--border); }
+
+/* 牌面颜色：游戏对象色，见文件头注释 */
+.uno-card.c-red { background: #d2251e; }
+.uno-card.c-yellow { background: #e8b71a; color: #1a1a1a; }
+.uno-card.c-green { background: #1f8f3e; }
+.uno-card.c-blue { background: #1668c1; }
+.uno-card.c-wild {
+    background: linear-gradient(135deg, #d2251e 0 25%, #e8b71a 25% 50%,
+        #1f8f3e 50% 75%, #1668c1 75% 100%);
+    color: #fff;
+    text-shadow: 0 1px 2px #000000aa;
+}
+
+/* 可出 / 不可出 / 悬停 */
+.uno-card.playable {
+    cursor: pointer;
+    border-color: #ffffffaa;
+    transform: translateY(-4px);
+    box-shadow: 0 4px 10px #00000044;
+}
+.uno-card.playable:hover { transform: translateY(-8px); border-color: #fff; }
+.uno-card.dim { opacity: .55; }
+
+.uno-color-btn { min-width: 52px; font-weight: 700; }
+.uno-color-btn.c-red { background: #d2251e; border-color: #d2251e; color: #fff; }
+.uno-color-btn.c-yellow { background: #e8b71a; border-color: #e8b71a; color: #1a1a1a; }
+.uno-color-btn.c-green { background: #1f8f3e; border-color: #1f8f3e; color: #fff; }
+.uno-color-btn.c-blue { background: #1668c1; border-color: #1668c1; color: #fff; }
+
+/* ---------- 我的手牌 ---------- */
+
+.uno-hand {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    width: 100%;
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px dashed var(--border);
+}
+
+.uno-hand.uno-hand > * { margin-right: 6px; margin-bottom: 6px; }
+
+/* 窄屏：牌桌三栏改成换行，手牌仍然一行行流动 */
+@media (max-width: 560px) {
+    .uno-slot { margin-right: 12px; min-width: 68px; }
+    .uno-card { width: 46px; height: 66px; font-size: 17px; }
+    .uno-card.small { width: 42px; height: 60px; font-size: 15px; }
+}

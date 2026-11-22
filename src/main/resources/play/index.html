@@ -35,6 +35,16 @@
             <span class="gc-name">狼人杀</span>
             <span class="gc-desc">夜晚狼人刀人、预言家查验、女巫用药、守卫守护；白天讨论后投票放逐。</span>
         </button>
+        <button class="game-card" type="button" id="cardUno">
+            <span class="gc-icon">🎴</span>
+            <span class="gc-name">UNO</span>
+            <span class="gc-desc">2~10 人，每人 7 张牌。同色、同数字或同符号即可出牌；跳过、反转、+2、万能、万能 +4，先出完的人赢。</span>
+        </button>
+        <button class="game-card" type="button" id="cardDoudizhu">
+            <span class="gc-icon">🃏</span>
+            <span class="gc-name">斗地主</span>
+            <span class="gc-desc">经典三人局，1 人对 2 个机器人。叫分定地主，连牌、对子、炸弹、王炸都能出，先出完手牌的一方获胜。</span>
+        </button>
     </div>
 
     <h2 class="page-title">房间列表</h2>
@@ -66,10 +76,14 @@
             }
         }
 
+        // 认识的全部游戏：新增游戏要同时改这里与 play.js 的 GAME_NAMES，
+        // 否则大厅点了会说「类型未知」、列表里也会显示成「游戏」
+        var KNOWN_GAMES = { undercover: 1, werewolf: 1, uno: 1, doudizhu: 1 };
+
         function enterRoom(r) {
             var id = String((r && r.id) || '').toUpperCase();
             if (!id) return;
-            if (r.game === 'undercover' || r.game === 'werewolf') {
+            if (KNOWN_GAMES[r.game]) {
                 location.href = '/resources/play/' + r.game + '.html?room=' + encodeURIComponent(id);
             } else {
                 unknownRoom(id);
@@ -106,6 +120,12 @@
         };
         Play.$('cardWerewolf').onclick = function () {
             location.href = '/resources/play/werewolf.html';
+        };
+        Play.$('cardUno').onclick = function () {
+            location.href = '/resources/play/uno.html';
+        };
+        Play.$('cardDoudizhu').onclick = function () {
+            location.href = '/resources/play/doudizhu.html';
         };
 
         // 空态先摆上，收到 roomList 后覆盖

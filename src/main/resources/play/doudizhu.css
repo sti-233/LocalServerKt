@@ -1,0 +1,85 @@
+/* 斗地主页面专用样式：只做牌面呈现，不含任何规则判定。
+   通用容器/按钮/日志沿用 play.css 与 theme.css。 */
+
+.ddz-table { display: flex; flex-direction: column; min-height: 190px; }
+
+.ddz-zones { display: flex; flex-wrap: wrap; align-items: flex-start; }
+.ddz-zones.ddz-zones > * + * { margin-left: 14px; }
+.ddz-slot {
+    flex: 1 1 150px;
+    min-width: 140px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--card);
+}
+.ddz-slot-label { font-size: 12px; color: var(--muted); margin-bottom: 6px; }
+.ddz-slot-value { font-size: 14px; font-weight: 600; word-break: break-word; }
+.ddz-slot-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+.ddz-turn { color: var(--pink); }
+.ddz-turn.me { color: var(--accent); }
+
+/* 牌：白底、按花色着色；选中态上浮高亮 */
+.ddz-cards { display: flex; flex-wrap: wrap; }
+.ddz-cards.ddz-cards > * { margin-right: 5px; margin-bottom: 5px; }
+.ddz-card {
+    width: 40px;
+    height: 56px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--card);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+    font-weight: 700;
+    line-height: 1.1;
+    user-select: none;
+}
+.ddz-card .ddz-suit { font-size: 13px; }
+.ddz-card.red { color: #d12f3a; }
+.ddz-card.black { color: #1f2430; }
+html[data-theme="dark"] .ddz-card.red { color: #ff7a86; }
+html[data-theme="dark"] .ddz-card.black { color: #e8ecf4; }
+.ddz-card.small { width: 34px; height: 48px; font-size: 14px; }
+.ddz-card.back {
+    background: repeating-linear-gradient(45deg, var(--accent-soft), var(--accent-soft) 4px, var(--card) 4px, var(--card) 8px);
+    color: var(--muted);
+}
+.ddz-card.pickable { cursor: pointer; border-color: var(--accent); }
+.ddz-card.pickable:hover { background: var(--accent-soft); }
+.ddz-card.selected {
+    background: var(--accent);
+    color: var(--on-accent);
+    border-color: var(--accent);
+    transform: translateY(-6px);
+}
+.ddz-hand { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border); }
+
+/* 不可出提示条：手牌区内联、紧邻选中的牌，文档流内占高（不覆盖手牌与按钮）。
+   文案逐字取服务端，红色系强化“未成功”语义；单节点，一次一条。 */
+.ddz-play-error {
+    margin-top: 8px;
+    padding: 7px 10px;
+    border: 1px solid var(--danger-border);
+    border-radius: 6px;
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 13px;
+    font-weight: 600;
+    word-break: break-word;
+}
+
+.ddz-bid-btns { display: flex; flex-wrap: wrap; }
+.ddz-bid-btns.ddz-bid-btns > * { margin-right: 8px; margin-bottom: 8px; }
+
+/* 出牌提示：服务端的合法组合全集，按钮循环展示；选中态高亮对应手牌 */
+.ddz-hint-row { display: flex; flex-wrap: wrap; align-content: flex-start; align-items: center; margin-bottom: 8px; max-height: 132px; overflow-y: auto; }
+.ddz-hint-row.ddz-hint-row > * { margin-right: 6px; margin-bottom: 6px; }
+.ddz-hint-label { font-size: 12px; color: var(--muted); }
+.ddz-hint-btn { font-size: 12px; padding: 3px 8px; }
+.ddz-hint-btn.active { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+
+.ddz-result-row { display: flex; flex-wrap: wrap; }
+.ddz-result-row.ddz-result-row > * { margin-right: 12px; margin-bottom: 4px; }

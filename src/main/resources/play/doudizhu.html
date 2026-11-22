@@ -1,0 +1,755 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>斗地主 - Play</title>
+    <link rel="stylesheet" href="/resources/lib/theme.css">
+    <script src="/resources/lib/page-store.js"></script>
+    <script src="/resources/lib/theme.js"></script>
+    <script src="/resources/lib/play-prefs.js"></script>
+    <link rel="stylesheet" href="/resources/play/play.css">
+    <link rel="stylesheet" href="/resources/play/doudizhu.css">
+</head>
+<body>
+
+<div class="topbar">
+    <div class="topbar-left">
+        <h1>🃏 斗地主</h1>
+        <div class="room-chip hidden" id="roomChip">
+            <span class="room-chip-label">房号</span>
+            <strong class="room-id" id="roomId">----</strong>
+            <span class="room-title hidden" id="roomTitle"></span>
+            <button class="btn tiny" id="copyBtn" type="button">复制</button>
+        </div>
+        <span class="conn-text" id="phaseHint"></span>
+    </div>
+    <div class="topbar-right">
+        <a class="top-link" href="/resources/play/index.html">← 游戏大厅</a>
+        <span id="connDot" class="conn-dot wait" title="正在连接…"></span>
+    </div>
+</div>
+
+<div class="wrap">
+
+    <!-- A. 大厅态 -->
+    <div id="lobby">
+        <div class="lobby">
+            <div class="card">
+                <h3 class="card-title">创建房间</h3>
+                <div class="join-row">
+                    <input id="nameInput" class="text-input" placeholder="房间别名（可留空）" maxlength="20">
+                    <button id="createBtn" class="btn primary" type="button">创建房间</button>
+                </div>
+                <p class="card-hint">三人局：你是房主，进房后连点两次「添加 AI 对手」补满两个机器人即可开局。</p>
+            </div>
+            <div class="card">
+                <h3 class="card-title">加入房间</h3>
+                <div class="join-row">
+                    <input id="roomInput" class="text-input" placeholder="房号，如 ABCD" maxlength="8">
+                    <button id="joinBtn" class="btn" type="button">加入</button>
+                </div>
+                <p class="card-hint">房号不区分大小写。</p>
+            </div>
+        </div>
+        <h2 class="page-title">房间列表</h2>
+        <div class="panel">
+            <div id="rooms" class="room-list"></div>
+        </div>
+    </div>
+
+    <!-- B. 房间态 -->
+    <div id="room" class="hidden">
+        <div id="banner" class="banner hidden"></div>
+        <div id="errBar" class="err-bar hidden"></div>
+
+        <div class="room-cols">
+            <div class="col side">
+                <div class="panel" id="mePanel"></div>
+
+                <div class="panel">
+                    <div class="sec-head">
+                        <span class="sec-title">玩家</span>
+                        <span class="sec-count" id="playerCount"></span>
+                    </div>
+                    <div id="players" class="players"></div>
+                </div>
+
+                <div class="panel hidden" id="hostPanel">
+                    <div class="sec-head">
+                        <span class="sec-title">房主管理</span>
+                        <span class="sec-count" id="hostPhase"></span>
+                    </div>
+                    <div id="hostBody" class="host-body"></div>
+                </div>
+            </div>
+
+            <div class="col main">
+                <div id="table" class="ddz-table"></div>
+                <div id="acts" class="acts"></div>
+                <div id="log" class="log"></div>
+                <div class="chatbar">
+                    <input id="chatInput" class="text-input chat-input" placeholder="说点什么…" maxlength="200">
+                    <button id="sendBtn" class="btn primary" type="button">发送</button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script src="/resources/play/play.js"></script>
+<script>
+    (function () {
+        'use strict';
+
+        var GAME = 'doudizhu';
+
+        var state = null;
+        var room = '';
+        var mySeat = '';
+        var gotState = false;
+        var resumeTimer = null;
+        // 本地选中的手牌下标集合（只做选中呈现；是否合法完全由服务端裁决）
+        var selected = {};
+        // 出牌提示：当前展示的合法组合下标（-1=未提示）；组合全集由服务端下发，前端只照渲染
+        var hintIdx = -1;
+        // 不可出提示：服务端原因文案（逐字），空串表示当前无提示。
+        // 单节点渲染、覆盖写，不追加第二条；合法性仍由服务端裁决，前端只呈现。
+        var playErrorText = '';
+        // 斗地主出牌拒绝码集（与后端 DoudizhuRejectCode 一致）：
+        // code 只用于判定「这条 err 是否要落到不可出提示条」，绝不用于生成玩家可见文案。
+        // PASS_* / 非斗地主错误不带 code，走既有 errBar + toast。
+        var REJECT_CODES = {
+            EMPTY_PLAY: true, NOT_YOUR_TURN: true, NOT_IN_GAME: true,
+            CARD_NOT_IN_HAND: true, ILLEGAL_COMBO: true,
+            CANNOT_BEAT_COUNT: true, CANNOT_BEAT_TYPE: true, CANNOT_BEAT_RANK: true
+        };
+        // 牌型中文文案：仅用于展示，key 与服务端 DoudizhuCardType 枚举名一致
+        var TYPE_CN = {
+            SINGLE: '单牌', PAIR: '对牌', TRIPLE: '三张', TRIPLE_ONE: '三带一',
+            TRIPLE_PAIR: '三带二', STRAIGHT: '单顺', DOUBLE_STRAIGHT: '连对',
+            AIRPLANE: '飞机', AIRPLANE_SINGLE: '飞机带单', AIRPLANE_PAIR: '飞机带对',
+            FOUR_TWO: '四带二', BOMB: '炸弹', ROCKET: '王炸'
+        };
+
+        var dot = Play.$('connDot');
+        var phaseHint = Play.$('phaseHint');
+        var roomChip = Play.$('roomChip');
+        var roomIdEl = Play.$('roomId');
+        var roomTitleEl = Play.$('roomTitle');
+        var lobbyEl = Play.$('lobby');
+        var roomEl = Play.$('room');
+        var bannerEl = Play.$('banner');
+        var errBar = Play.$('errBar');
+        var mePanel = Play.$('mePanel');
+        var playersEl = Play.$('players');
+        var playerCount = Play.$('playerCount');
+        var hostPanel = Play.$('hostPanel');
+        var hostBody = Play.$('hostBody');
+        var hostPhase = Play.$('hostPhase');
+        var logEl = Play.$('log');
+        var actsEl = Play.$('acts');
+        var tableEl = Play.$('table');
+        var chatInput = Play.$('chatInput');
+        var nameInput = Play.$('nameInput');
+        var roomInput = Play.$('roomInput');
+        var roomsEl = Play.$('rooms');
+
+        var STATUS_TEXT = { ok: '已连接', wait: '连接中…', down: '已断开，重连中…' };
+
+        function show(node, yes) {
+            if (!node) return;
+            if (yes) node.classList.remove('hidden');
+            else node.classList.add('hidden');
+        }
+
+        function showErr(text) {
+            if (!text) { show(errBar, false); return; }
+            errBar.textContent = text;
+            show(errBar, true);
+        }
+
+        function nameOf(seat) {
+            var ps = (state && state.players) || [];
+            for (var i = 0; i < ps.length; i++) {
+                if (ps[i].id === seat) return ps[i].name || '玩家';
+            }
+            return '玩家';
+        }
+
+        /* ---------- 牌面渲染 ---------- */
+
+        function isRed(card) {
+            var s = card.suit || '';
+            return s.indexOf('♥') >= 0 || s.indexOf('♦') >= 0 || card.label === '大王';
+        }
+
+        function cardNode(card, opts) {
+            opts = opts || {};
+            var n = Play.el('div', 'ddz-card' + (opts.small ? ' small' : '') +
+                (isRed(card) ? ' red' : ' black') +
+                (opts.selected ? ' selected' : '') +
+                (opts.pickable ? ' pickable' : ''));
+            if (opts.back) {
+                n.className = 'ddz-card back' + (opts.small ? ' small' : '');
+                n.textContent = '牌';
+                return n;
+            }
+            n.appendChild(Play.el('div', 'ddz-suit', card.suit || ''));
+            n.appendChild(Play.el('div', 'ddz-label', card.label || ''));
+            return n;
+        }
+
+        /* ---------- 渲染：牌桌 ---------- */
+
+        function renderTable() {
+            Play.clear(tableEl);
+            if (!state) return;
+            var zones = Play.el('div', 'ddz-zones');
+
+            // 底牌：定地主前只显示背面（防泄漏由服务端不下发 bottom 保证）
+            var bottomSlot = Play.el('div', 'ddz-slot');
+            bottomSlot.appendChild(Play.el('div', 'ddz-slot-label', '底牌'));
+            var bottomRow = Play.el('div', 'ddz-cards');
+            var bottom = state.bottom;
+            if (bottom && bottom.length) {
+                bottom.forEach(function (c) { bottomRow.appendChild(cardNode(c, { small: true })); });
+            } else {
+                for (var i = 0; i < 3; i++) bottomRow.appendChild(cardNode({}, { small: true, back: true }));
+            }
+            bottomSlot.appendChild(bottomRow);
+            zones.appendChild(bottomSlot);
+
+            // 桌面最新一手：tableCards 是 label 字符串数组，用空花色重建只为展示
+            var deskSlot = Play.el('div', 'ddz-slot');
+            deskSlot.appendChild(Play.el('div', 'ddz-slot-label', '桌面最新一手'));
+            var deskRow = Play.el('div', 'ddz-cards');
+            var desk = state.tableCards;
+            if (desk && desk.length) {
+                desk.forEach(function (label) { deskRow.appendChild(cardNode({ label: label, suit: '' }, { small: true })); });
+            } else {
+                deskRow.appendChild(Play.el('div', 'ddz-slot-sub', '（空，可自由出牌）'));
+            }
+            deskSlot.appendChild(deskRow);
+            if (state.tableOwner) {
+                deskSlot.appendChild(Play.el('div', 'ddz-slot-sub', '出牌：' + nameOf(state.tableOwner)));
+            }
+            zones.appendChild(deskSlot);
+
+            // 当前回合
+            var turnSlot = Play.el('div', 'ddz-slot');
+            turnSlot.appendChild(Play.el('div', 'ddz-slot-label', '当前回合'));
+            var turnId = state.turnSeat;
+            turnSlot.appendChild(Play.el('div', 'ddz-slot-value ddz-turn' + (turnId === mySeat ? ' me' : ''),
+                turnId ? (turnId === mySeat ? '轮到你' : nameOf(turnId)) : '—'));
+            var phaseText = state.phase === 'bidding' ? '叫分中'
+                : state.phase === 'playing' ? '出牌中'
+                : state.phase === 'finished' ? '已结束' : '等待中';
+            turnSlot.appendChild(Play.el('div', 'ddz-slot-sub', phaseText));
+            if (state.landlordSeat) {
+                turnSlot.appendChild(Play.el('div', 'ddz-slot-sub', '地主：' + nameOf(state.landlordSeat)));
+            }
+            zones.appendChild(turnSlot);
+
+            tableEl.appendChild(zones);
+
+            // 我的手牌（待叫分/出牌阶段显示，等待期与结束期为空）
+            if (state.phase === 'bidding' || state.phase === 'playing') {
+                var handWrap = Play.el('div', 'ddz-hand');
+                handWrap.appendChild(Play.el('div', 'ddz-slot-label', '我的手牌（' + (state.myCount || 0) + ' 张）'));
+                var handRow = Play.el('div', 'ddz-cards');
+                var hand = state.hand || [];
+                // 合法组合全集与 renderActs 同源：只读服务端下发的 state.playableCombos，前端零规则判定。
+                // 无可出组合（combos 为空）时禁止选牌：canPick 收敛为 false，既不挂 onclick 也不加 pickable，
+                // 从源头杜绝「无牌可出仍能选中卡牌 / 产生高亮选中态」（用户要求：不许选择卡牌）。
+                var combos = state.playableCombos || [];
+                var canPick = state.isMyTurn === true && state.phase === 'playing' && combos.length > 0;
+                hand.forEach(function (c, idx) {
+                    var pickable = canPick;
+                    var node = cardNode(c, { small: true, pickable: pickable, selected: !!selected[idx] });
+                    if (pickable) {
+                        node.onclick = (function (i) {
+                            return function () {
+                                // 双保险：若渲染后合法组合已变空，直接返回，绝不改 selected 与高亮态
+                                if (!combos.length) return;
+                                // 玩家手动点牌即退出提示态，改由自己选牌
+                                hintIdx = -1;
+                                // 改选手牌 = 旧原因针对的牌组已变，先清不可出提示（T5 §5 改选即清）
+                                playErrorText = '';
+                                if (selected[i]) delete selected[i];
+                                else selected[i] = true;
+                                renderTable();
+                                renderActs();
+                            };
+                        })(idx);
+                    }
+                    handRow.appendChild(node);
+                });
+                handWrap.appendChild(handRow);
+                // 不可出提示条：紧邻选中的手牌行下方（T5 §3.1 主落点）。
+                // 单节点 textContent 覆盖写；无提示时不生成该节点（OOS-05 / SC-11 一次一条）。
+                if (playErrorText) {
+                    var errNode = Play.el('div', 'ddz-play-error', playErrorText);
+                    errNode.setAttribute('role', 'alert');
+                    handWrap.appendChild(errNode);
+                }
+                tableEl.appendChild(handWrap);
+            }
+        }
+
+        /* ---------- 渲染：动作区 ---------- */
+
+        function clearSelection() { selected = {}; hintIdx = -1; }
+
+        // 清除不可出提示条：只改数据与重绘手牌区，不触碰 selected。
+        // 被拒后必须保留选中态，提示才能锚定当前选中的牌（T5 §9 约束 2）。
+        function clearPlayError() {
+            if (!playErrorText) return;
+            playErrorText = '';
+            renderTable();
+        }
+
+        /* 把提示组合的牌匹配回手牌下标：按 rank+suit 逐张消耗，之字形保证同名牌不被重复占用。
+           匹配不到（组合与手牌不一致）时返回 null——宁可不高亮，也不误选。 */
+        function comboIndices(combo, hand) {
+            var need = (combo && combo.cards) || [];
+            var used = {};
+            var idxs = [];
+            for (var i = 0; i < need.length; i++) {
+                var hit = -1;
+                for (var j = 0; j < hand.length; j++) {
+                    if (used[j]) continue;
+                    if (hand[j].rank === need[i].rank && hand[j].suit === need[i].suit) { hit = j; break; }
+                }
+                if (hit < 0) return null;
+                used[hit] = true;
+                idxs.push(hit);
+            }
+            return idxs;
+        }
+
+        function renderActs() {
+            Play.clear(actsEl);
+            if (!state || state.isMyTurn !== true) return;
+
+            if (state.phase === 'bidding') {
+                var bidCard = Play.el('div', 'act-card');
+                bidCard.appendChild(Play.el('div', 'act-title', '轮到你叫分'));
+                var row = Play.el('div', 'ddz-bid-btns');
+                var opts = state.availableBids || [0];
+                opts.forEach(function (score) {
+                    var b = Play.el('button', 'btn' + (score === 0 ? '' : ' primary'),
+                        score === 0 ? '不叫' : (score + ' 分'));
+                    b.type = 'button';
+                    b.onclick = function () {
+                        clearSelection();
+                        if (!Play.action('bid', { score: score })) {
+                            Play.toast('未连接，操作没有发出去');
+                        }
+                    };
+                    row.appendChild(b);
+                });
+                bidCard.appendChild(row);
+                actsEl.appendChild(bidCard);
+                return;
+            }
+
+            if (state.phase === 'playing') {
+                var playCard = Play.el('div', 'act-card');
+                playCard.appendChild(Play.el('div', 'act-title', '轮到你出牌'));
+                var hand = state.hand || [];
+
+                // 出牌提示：服务端下发的合法组合全集，前端只照渲染、不自己推规则。
+                // 非本人回合已被上方 isMyTurn 守卫挡掉；这里再有组合也只属于我，不开天眼。
+                var combos = state.playableCombos || [];
+                if (combos.length) {
+                    var hintRow = Play.el('div', 'ddz-hint-row');
+                    hintRow.appendChild(Play.el('span', 'ddz-hint-label', '提示'));
+                    combos.forEach(function (combo, i) {
+                        var label = TYPE_CN[combo.type] || combo.type;
+                        var b = Play.el('button', 'btn ddz-hint-btn' + (i === hintIdx ? ' active' : ''), label);
+                        b.type = 'button';
+                        b.title = (combo.cards || []).map(function (c) { return c.label; }).join(' ');
+                        b.onclick = (function (k) {
+                            return function () {
+                                var idxs = comboIndices(combos[k], hand);
+                                if (!idxs) { Play.toast('提示与手牌不符，请手动选牌'); return; }
+                                // 点提示 = 重新选牌，旧原因失效（T5 §5 改选即清）
+                                playErrorText = '';
+                                if (hintIdx === k) { hintIdx = -1; selected = {}; }
+                                else {
+                                    hintIdx = k;
+                                    selected = {};
+                                    idxs.forEach(function (ix) { selected[ix] = true; });
+                                }
+                                renderTable();
+                                renderActs();
+                            };
+                        })(i);
+                        hintRow.appendChild(b);
+                    });
+                    playCard.appendChild(hintRow);
+                }
+
+                // 当前选中的下标（手动点选或提示高亮）：始终据此构造出牌动作，保证与高亮同源
+                var idxs = Object.keys(selected).map(function (k) { return parseInt(k, 10); })
+                    .filter(function (i) { return i >= 0 && i < hand.length; });
+                var cards = idxs.sort(function (a, b) { return a - b; }).map(function (i) {
+                    return { rank: hand[i].rank, suit: hand[i].suit };
+                });
+                var btnRow = Play.el('div', 'btn-row');
+                // T2 无合法可出牌门禁：combos 由服务端逐座位下发（权威判据，非本人回合已被上方 isMyTurn 守卫挡掉）。
+                // 为空时不创建出牌按钮 => 天然不可见、不可交互；不出按钮照常保留供让回合。
+                // 只消费 combos.length，不复制任何牌型/压牌规则到前端。
+                if (combos.length > 0) {
+                    var playBtn = Play.el('button', 'btn primary', '出牌' + (cards.length ? '（' + cards.length + ' 张）' : ''));
+                    playBtn.type = 'button';
+                    playBtn.onclick = function () {
+                        if (!cards.length) { Play.toast('先点选要出的牌'); return; }
+                        // 提交瞬间清除上一次的不可出提示（含即刻重绘，避免等待回包期间旧红字残留）；
+                        // 若本次又被拒，onError 会重新呈现新提示（仍只一条）。
+                        clearPlayError();
+                        if (!Play.action('play', { cards: cards })) {
+                            Play.toast('未连接，操作没有发出去');
+                            return;
+                        }
+                        // 不在这里 clearSelection()：Play.action 只表示消息已发出，不代表服务端接受。
+                        // 合法出牌后由 applyState 检测轮次/手牌更替统一清；被拒则保留选中态供提示锚定（T5 §9 约束 2）。
+                    };
+                    btnRow.appendChild(playBtn);
+                }
+                var passBtn = Play.el('button', 'btn', '不出');
+                passBtn.type = 'button';
+                passBtn.onclick = function () {
+                    clearSelection();
+                    // 点「不出」立即清除不可出提示（T5 §5 / N-2）
+                    playErrorText = '';
+                    renderTable();
+                    if (!Play.action('pass')) { Play.toast('未连接，操作没有发出去'); }
+                };
+                btnRow.appendChild(passBtn);
+                playCard.appendChild(btnRow);
+                playCard.appendChild(Play.el('div', 'act-hint',
+                    combos.length ? '点「提示」一键选中合法出牌，或手动点牌；合法性由服务端裁决。'
+                                  : '没有能压过的牌，可点「不出」。'));
+                actsEl.appendChild(playCard);
+            }
+        }
+
+        /* ---------- 渲染：玩家区 ---------- */
+
+        function renderPlayersDdz() {
+            Play.clear(playersEl);
+            var players = (state && state.players) || [];
+            if (!players.length) {
+                playersEl.appendChild(Play.el('div', 'empty', '还没有玩家'));
+                return;
+            }
+            var counts = (state && state.handCounts) || {};
+            var started = state && state.phase !== 'waiting';
+            players.forEach(function (p) {
+                var row = Play.el('div', 'player' + (p.me ? ' me' : ''));
+                row.appendChild(Play.el('span', 'p-name', p.name || '玩家'));
+                if (p.me) row.appendChild(Play.el('span', 'tag tag-me', '我'));
+                if (started) {
+                    row.appendChild(Play.el('span', 'tag tag-alive',
+                        (counts[p.id] === undefined ? 0 : counts[p.id]) + ' 张'));
+                }
+                if (state.landlordSeat === p.id) {
+                    row.appendChild(Play.el('span', 'tag tag-role', '地主'));
+                } else if (started && state.landlordSeat) {
+                    row.appendChild(Play.el('span', 'tag', '农民'));
+                }
+                if (started && state.turnSeat === p.id) {
+                    row.appendChild(Play.el('span', 'tag tag-role', '行动中'));
+                }
+                // 报单/报双提示：服务端按剩余张数下发，前端只呈现
+                if (started && counts[p.id] === 1) row.appendChild(Play.el('span', 'tag', '报单'));
+                else if (started && counts[p.id] === 2) row.appendChild(Play.el('span', 'tag', '报双'));
+                if (p.online === false) row.appendChild(Play.el('span', 'tag', '离线'));
+                var canKick = state && state.isHost && state.phase === 'waiting';
+                if (canKick && p.online === false && !p.me) {
+                    var kick = Play.el('button', 'tag kick', '移出');
+                    kick.type = 'button';
+                    kick.onclick = function () {
+                        if (!window.confirm('把 ' + (p.name || '该玩家') + ' 移出房间？')) return;
+                        Play.action('kick', { seat: p.id });
+                    };
+                    row.appendChild(kick);
+                }
+                playersEl.appendChild(row);
+            });
+        }
+
+        /* ---------- 渲染：我 / 房主 / 横幅 ---------- */
+
+        function renderMe() {
+            Play.clear(mePanel);
+            if (!state) return;
+            mePanel.appendChild(Play.el('div', 'sec-head'))
+                .appendChild(Play.el('span', 'sec-title', '本局'));
+            function row(k, v) {
+                var r = Play.el('div', 'info-row');
+                r.appendChild(Play.el('span', 'info-key', k));
+                r.appendChild(Play.el('span', 'info-val', v));
+                mePanel.appendChild(r);
+            }
+            row('阶段', Play.phaseName(state.phase, GAME));
+            if (state.baseScore) row('底分', state.baseScore);
+            if (state.highestBid) row('最高叫分', state.highestBid);
+            if (state.bombCount) row('炸弹', state.bombCount);
+            if (state.rocketCount) row('王炸', state.rocketCount);
+        }
+
+        function hostButton(label, cls, fn) {
+            var b = Play.el('button', 'btn ' + (cls || ''), label);
+            b.type = 'button';
+            b.onclick = fn;
+            return b;
+        }
+
+        function renderHost() {
+            if (!state || !state.isHost) { show(hostPanel, false); return; }
+            show(hostPanel, true);
+            hostPhase.textContent = Play.phaseName(state.phase, GAME);
+            Play.clear(hostBody);
+            if (state.phase === 'waiting') {
+                if (state.canAddAI) {
+                    hostBody.appendChild(hostButton('🤖 添加 AI 对手', '', function () {
+                        if (!Play.send({ type: 'addAI' })) {
+                            Play.toast('还没连上服务器，稍后再试');
+                        }
+                    }));
+                }
+                if (state.canStart) {
+                    hostBody.appendChild(hostButton('开始游戏', 'primary', function () {
+                        Play.action('start');
+                    }));
+                } else {
+                    var off = [];
+                    (state.players || []).forEach(function (p) { if (p.online === false) off.push(p.name); });
+                    if (off.length) hostBody.appendChild(Play.el('div', 'act-hint', '等待上线：' + off.join('、')));
+                    else hostBody.appendChild(Play.el('div', 'act-hint', '需要满 3 人才能开始（添加 AI 补位）'));
+                }
+            } else if (state.phase === 'finished') {
+                hostBody.appendChild(hostButton('再开一局', 'primary', function () {
+                    Play.action('endGame');
+                }));
+            }
+            var btnRow = Play.el('div', 'btn-row');
+            var dis = Play.el('button', 'btn', '解散房间');
+            dis.type = 'button';
+            dis.onclick = function () {
+                if (!window.confirm('解散后房间会立刻消失，其他人会被踢回大厅。确定吗？')) return;
+                Play.send({ type: 'disband' });
+            };
+            btnRow.appendChild(dis);
+            hostBody.appendChild(btnRow);
+        }
+
+        function renderBanner() {
+            if (!state || state.phase !== 'finished' || !state.result) { show(bannerEl, false); return; }
+            var scores = state.scores || {};
+            var text = state.result + ' · 倍数 ×' + (state.baseScore || 1) + ' · 我的得分：' +
+                (scores[mySeat] === undefined ? '—' : scores[mySeat]);
+            bannerEl.textContent = text;
+            bannerEl.className = 'banner';
+            show(bannerEl, true);
+        }
+
+        /* ---------- 渲染总入口 ---------- */
+
+        function render() {
+            if (!state) return;
+            roomIdEl.textContent = room || state.room || '----';
+            if (state.title) {
+                roomTitleEl.textContent = state.title;
+                show(roomTitleEl, true);
+            } else {
+                show(roomTitleEl, false);
+            }
+            phaseHint.textContent = Play.phaseName(state.phase, GAME);
+            renderMe();
+            renderPlayersDdz();
+            playerCount.textContent = (state.players || []).length + ' 人';
+            renderTable();
+            renderActs();
+            renderHost();
+            renderBanner();
+            Play.renderLog(logEl, state.log);
+            Play.syncChatBar(chatInput, Play.$('sendBtn'), state);
+        }
+
+        /* ---------- 状态/事件 ---------- */
+
+        function applyJoined(msg) {
+            room = msg.room || room;
+            mySeat = msg.seat || mySeat;
+            if (room && mySeat) Play.setSeat(room, mySeat);
+            if (resumeTimer) { clearTimeout(resumeTimer); resumeTimer = null; }
+            show(lobbyEl, false);
+            show(roomEl, true);
+            show(roomChip, true);
+            roomIdEl.textContent = room;
+        }
+
+        function applyState(msg) {
+            room = msg.room || room;
+            mySeat = msg.seat || mySeat;
+            if (room && mySeat) Play.setSeat(room, mySeat);
+            state = msg.state || {};
+            gotState = true;
+            if (resumeTimer) { clearTimeout(resumeTimer); resumeTimer = null; }
+            // 换手/换阶段后清掉本地选中，避免残留指向旧手牌的下标
+            if (state.turnSeat !== mySeat || state.phase !== 'playing') {
+                clearSelection();
+                // 轮次/阶段已变，不可出提示失去上下文，一并清除（T5 §5）
+                playErrorText = '';
+            }
+            show(lobbyEl, false);
+            show(roomEl, true);
+            show(roomChip, true);
+            showErr('');
+            render();
+        }
+
+        function enterLobby() {
+            state = null;
+            clearSelection();
+            show(roomEl, false);
+            show(lobbyEl, true);
+            show(roomChip, false);
+            Play.renderRooms(roomsEl, null, goRoom);
+        }
+
+        function goRoom(r) {
+            var id = String((r && r.id) || '').toUpperCase();
+            if (id) location.href = '/resources/play/doudizhu.html?room=' + encodeURIComponent(id);
+        }
+
+        function onStatus(s) {
+            dot.className = 'conn-dot ' + s;
+            dot.title = STATUS_TEXT[s] || '';
+        }
+
+        function resumeOrLobby() {
+            var seat = room ? Play.getSeat(room) : '';
+            if (room && seat) {
+                mySeat = seat;
+                gotState = false;
+                Play.send({ type: 'resume', room: room, seat: seat });
+                if (resumeTimer) clearTimeout(resumeTimer);
+                resumeTimer = setTimeout(function () {
+                    resumeTimer = null;
+                    if (!gotState) {
+                        Play.clearSeat(room);
+                        Play.toast('房间已失效，回到大厅');
+                        enterLobby();
+                    }
+                }, 6000);
+            } else {
+                Play.send({ type: 'lobby' });
+            }
+        }
+
+        Play.connect({
+            onOpen: resumeOrLobby,
+            onJoined: applyJoined,
+            onState: applyState,
+            onRoomList: function (rooms) { Play.renderRooms(roomsEl, rooms, goRoom); },
+            onClosed: function (msg) {
+                showErr('');
+                playErrorText = '';
+                Play.toast((msg && msg.text) || '房间已解散');
+                Play.clearSeat(room);
+                enterLobby();
+            },
+            onFatal: function (text) {
+                showErr(text);
+                playErrorText = '';
+                Play.toast(text);
+                Play.clearSeat(room);
+                enterLobby();
+            },
+            onError: function (text, code) {
+                if (code && REJECT_CODES[code]) {
+                    // 不可出/提交拒绝类：落到手牌区内联提示条（T5 §3 / §9 约束 1）。
+                    // 文案逐字取服务端 text；仅剥掉与 code 完全相同的 "CODE:" 冗余前缀
+                    // （服务端 rejectionText = "CODE:中文原因"，code 已单独下发，不重复展示内部枚举）。
+                    // 绝不按 code 自拼原因——服务端文案是唯一语义来源（T5 §4）。
+                    var msg = String(text || '');
+                    var prefix = String(code) + ':';
+                    if (msg.indexOf(prefix) === 0) msg = msg.slice(prefix.length);
+                    playErrorText = msg;
+                    renderTable();
+                    // 不再推 errBar/toast：远端容器位置远离手牌、且会与内联条重复（T5 §3.2 / OOS-05）
+                    return;
+                }
+                // 其它错误（PASS_*、叫分、未连接、房间失效…）走既有反馈链路
+                showErr(text);
+                Play.toast(text);
+            },
+            onStatus: onStatus
+        });
+
+        /* ---------- 交互绑定 ---------- */
+
+        function roomTitleOf() { return (nameInput.value || '').trim(); }
+
+        function pickRoom() {
+            var id = (roomInput.value || '').trim().toUpperCase();
+            if (!id) { Play.toast('请输入房号'); return; }
+            if (!Play.send({ type: 'join', room: id })) Play.toast('还没连上服务器，稍后再试');
+        }
+
+        Play.$('createBtn').onclick = function () {
+            if (!Play.send({ type: 'create', game: GAME, name: roomTitleOf() })) {
+                Play.toast('还没连上服务器，稍等一下');
+            }
+        };
+        Play.$('joinBtn').onclick = pickRoom;
+        roomInput.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') { e.preventDefault(); pickRoom(); }
+        });
+        nameInput.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') { e.preventDefault(); Play.$('createBtn').onclick(); }
+        });
+        Play.$('copyBtn').onclick = function () {
+            if (!room) return;
+            Play.copyText(room, function (ok) {
+                Play.toast(ok ? '房号已复制' : '复制失败，请手动复制');
+            });
+        };
+
+        function sendChat() {
+            if (!Play.canChat(state)) { Play.toast('现在不能发言'); return; }
+            var text = (chatInput.value || '').trim();
+            if (!text) return;
+            if (!Play.chat(text, 'public')) { Play.toast('未连接，消息没有发出'); return; }
+            chatInput.value = '';
+        }
+        Play.$('sendBtn').onclick = sendChat;
+        chatInput.addEventListener('keydown', function (e) {
+            if (e.key === 'Enter') { e.preventDefault(); sendChat(); }
+        });
+
+        /* ---------- 启动 ---------- */
+
+        var q = {};
+        (location.search.replace(/^\?/, '') || '').split('&').forEach(function (kv) {
+            if (!kv) return;
+            var i = kv.indexOf('=');
+            var k = i < 0 ? kv : kv.slice(0, i);
+            var v = i < 0 ? '' : kv.slice(i + 1);
+            try { q[decodeURIComponent(k)] = decodeURIComponent(v.replace(/\+/g, ' ')); } catch (e) { q[k] = v; }
+        });
+        var urlRoom = (q.room || '').toUpperCase();
+        if (urlRoom) {
+            roomInput.value = urlRoom;
+            if (Play.getSeat(urlRoom)) room = urlRoom;
+        }
+        Play.renderRooms(roomsEl, null, goRoom);
+    })();
+</script>
+</body>
+</html>
