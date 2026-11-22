@@ -123,6 +123,8 @@ class PlayDoudizhu(
         repeat(17) {
             order.forEach { seat -> hands[seat]!!.add(deck.removeAt(deck.lastIndex)) }
         }
+        // 自动理牌：发完就按点数排好，玩家上手即是规整手牌，不必自己在页面里拖牌。
+        order.forEach { sortHand(hands[it]!!) }
         alive.clear()
         alive.addAll(order)
         round = 1
@@ -147,6 +149,8 @@ class PlayDoudizhu(
         landlordSeat = highestBidder
         baseScore = highestBid
         hands[landlordSeat]!!.addAll(bottom)
+        // 底牌并入后点数顺序被打乱，再理一次（地主拿到的 3 张会插到正确位置）。
+        sortHand(hands[landlordSeat]!!)
         phase = "playing"
         turnSeat = landlordSeat
         tableCards = null
@@ -417,6 +421,18 @@ class PlayDoudizhu(
         result = if (landlordWon) "地主胜" else "农民胜"
         phase = "finished"
         room.addLog("本局结束：$result，倍数 ×$mult")
+    }
+
+    /**
+     * 自动理牌：把一手牌整理成「点数从大到小 + 同点数按花色归拢」的顺序。
+     *
+     * 用 [sortWith] 而非 [sortedBy]：要在原可变列表上原地排，避免发牌后还要把新列表
+     * 写回 `hands`。compareByDescending 只按 rank 排，同 rank 用 rank 相同时比较器返回 0，
+     * Kotlin 的 sortWith 是稳定排序，所以同为 4 张的 A 会保留发牌时的花色相对次序 ——
+     * 王（rank 16/17，suit 空）自然排在最前。
+     */
+    private fun sortHand(hand: MutableList<DoudizhuCard>) {
+        hand.sortWith(compareByDescending<DoudizhuCard> { it.rank }.thenBy { it.suit })
     }
 
     private fun nextSeat(seat: String): String {
