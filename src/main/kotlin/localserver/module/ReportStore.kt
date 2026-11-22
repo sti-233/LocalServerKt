@@ -9,13 +9,13 @@ import java.io.File
 /**
  * 聊天图片的举报与封禁。
  *
- * 规则：同一张图（按内容哈希命名，同名必然同字节）被 **3 个不同用户**举报，
+ * 规则：同一张图（按内容哈希命名，同名必然同字节）被 **6 个不同用户**举报，
  * 或被 **1 个 control 用户**举报，就把它封禁 —— 撤回消息、删掉磁盘上所有副本，
  * 并把文件名记进黑名单，之后谁都无法再保存/发送这张图（重传同一张图哈希相同，
  * 绕不过去）。
  *
  * 为什么要落盘：举报是低频但需要跨重启累积的事。只放内存的话，昨天 2 个人举报过的图
- * 今天重启就从 0 开始，等于永远凑不满 3 票。
+ * 今天重启就从 0 开始，等于永远凑不满 6 票。
  *
  * 记录落在 `cache/report/votes.json`：
  * `{"banned":["<sha256>.<ext>"],"votes":{"<sha256>.<ext>":{"reporters":["alice","bob"],"updatedAt":<毫秒>}}}`
@@ -28,7 +28,7 @@ object ReportStore {
     const val DIR = "cache/report"
 
     /** 需要多少个**不同用户**举报才封禁；control 用户一票即封 */
-    const val NEEDED = 3
+    const val NEEDED = 6
 
     /** 一次举报的结果。[count] 是当前累计人数（control 直接记作已达阈值） */
     class Result(val count: Int, val needed: Int, val banned: Boolean, val duplicate: Boolean)

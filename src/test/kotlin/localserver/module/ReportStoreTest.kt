@@ -31,8 +31,8 @@ class ReportStoreTest {
     }
 
     @Test
-    fun `three distinct reporters ban the image`() {
-        val img = name("three")
+    fun `six distinct reporters ban the image`() {
+        val img = name("six")
 
         val first = ReportStore.report(img, "alice", control = false)
         assertFalse(first.banned)
@@ -43,9 +43,23 @@ class ReportStoreTest {
         assertFalse(second.banned)
         assertEquals(2, second.count)
 
-        // 第 3 个人才触发
         val third = ReportStore.report(img, "carol", control = false)
-        assertTrue(third.banned)
+        assertFalse(third.banned)
+        assertEquals(3, third.count)
+
+        val fourth = ReportStore.report(img, "dave", control = false)
+        assertFalse(fourth.banned)
+        assertEquals(4, fourth.count)
+
+        // 阈值 3→6 后，第 5 票仍未达阈值
+        val fifth = ReportStore.report(img, "erin", control = false)
+        assertFalse(fifth.banned)
+        assertEquals(5, fifth.count)
+        assertFalse(ReportStore.isBanned(img))
+
+        // 第 6 票才触发封禁
+        val sixth = ReportStore.report(img, "frank", control = false)
+        assertTrue(sixth.banned)
         assertTrue(ReportStore.isBanned(img))
     }
 
@@ -58,10 +72,13 @@ class ReportStoreTest {
         assertTrue(again.duplicate)
         assertEquals(1, again.count)
 
-        // 另外两个人仍然能把它推到阈值（重复举报没有把 alice 那份弄丢）
+        // 另外五个人仍然能把它推到阈值（重复举报没有把 alice 那份弄丢）
         ReportStore.report(img, "bob", control = false)
-        val third = ReportStore.report(img, "carol", control = false)
-        assertTrue(third.banned)
+        ReportStore.report(img, "carol", control = false)
+        ReportStore.report(img, "dave", control = false)
+        ReportStore.report(img, "erin", control = false)
+        val sixth = ReportStore.report(img, "frank", control = false)
+        assertTrue(sixth.banned)
     }
 
     @Test
@@ -78,6 +95,9 @@ class ReportStoreTest {
         ReportStore.report(img, "alice", control = false)
         ReportStore.report(img, "bob", control = false)
         ReportStore.report(img, "carol", control = false)
+        ReportStore.report(img, "dave", control = false)
+        ReportStore.report(img, "erin", control = false)
+        ReportStore.report(img, "frank", control = false)
 
         // 文件里只剩 banned：逐人记录没用了，留着只会让文件越长越大
         val text = File(ReportStore.DIR, "votes.json").readText()

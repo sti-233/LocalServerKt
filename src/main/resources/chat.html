@@ -1802,7 +1802,7 @@
                 actions.appendChild(revokeBtn);
             }
             // 举报：只挂在**别人的图片**消息上（自己发的图自己撤回就行；文字消息没有文件可删）。
-            // 计数在服务端累计（3 个不同用户或 1 个 control 用户），前端只发"举报 <谁> <哪一条>"，
+            // 计数在服务端累计（6 个不同用户或 1 个 control 用户），前端只发"举报 <谁> <哪一条>"，
             // 不告诉服务端图片叫什么 —— 否则报个名字就能删别人的图。
             if (isImage && !own) {
                 const reportBtn = document.createElement('button');
@@ -2361,7 +2361,7 @@
             }
             const user = document.getElementById('user').value;
             // 二次确认：举报是**不可撤销**的（凑够人数就把图永久撤下并拉黑），误点代价太大
-            if (!window.confirm('确定举报这条图片消息吗？\n累计 3 个用户或 1 个管理员举报后，图片会被永久撤下。')) {
+            if (!window.confirm('确定举报这条图片消息吗？\n累计 6 个用户或 1 个管理员举报后，图片会被永久撤下。')) {
                 return;
             }
             const json = JSON.stringify({ type: 'report', name, time, text: 'unused', sendTo: user });

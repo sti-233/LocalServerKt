@@ -870,7 +870,7 @@ object Chat {
      * 文件名，等于给它一个「报谁的名字就删谁的图」的后门。文件名一律由服务端从存档里
      * 读出来的那条消息解析。
      *
-     * 累计规则见 [ReportStore]：3 个不同用户，或 1 个 control 用户（[Control.allowed]
+     * 累计规则见 [ReportStore]：6 个不同用户，或 1 个 control 用户（[Control.allowed]
      * 的 IP 前缀白名单，与 `/canControl`、视频限速豁免同一份判据）。
      * 到底后：删盘上所有副本 → 把引用它的消息从全部存档里抹掉 → 广播 `del` → 记进黑名单
      * （[PictureStore.saveBytes] 与 `/img` 都会挡住这张图）。

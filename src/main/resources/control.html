@@ -282,7 +282,7 @@
         <section class="card">
             <h2>图片举报</h2>
             <p class="hint">
-                同一张图被 3 个不同用户、或 1 个 control 用户举报后会自动封禁：撤回引用它的消息、
+                同一张图被 6 个不同用户、或 1 个 control 用户举报后会自动封禁：撤回引用它的消息、
                 删掉磁盘上所有副本，并禁止再次保存/发送。误封可以在这里撤销 ——
                 但<b>被封禁时删掉的图片与消息不会回来</b>，那一步不可逆。
             </p>
@@ -448,7 +448,7 @@
                     html += '<tr>'
                         + '<td class="mono">' + esc(p.name) + '</td>'
                         + '<td>' + (who ? esc(who) : '<span class="empty" style="padding:0">—</span>') + '</td>'
-                        + '<td>' + (p.reporters || []).length + ' / 3</td>'
+                        + '<td>' + (p.reporters || []).length + ' / 6</td>'
                         + '</tr>';
                 }
                 html += '</tbody></table>';

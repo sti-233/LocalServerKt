@@ -38,7 +38,7 @@ import kotlin.test.assertTrue
  *
  * 身份上的限制决定了这里怎么测：
  * - 测试宿主的 `remoteAddress` 恒为 `localhost`，所有 WS 连接都是同一个用户（tester），
- *   所以「3 个不同用户凑票」没法在这里走 WS（那部分由 [ReportStoreTest] 直接测计数）；
+ *   所以「6 个不同用户凑票」没法在这里走 WS（那部分由 [ReportStoreTest] 直接测计数）；
  * - `Control.allowed("localhost")` 为 false，WS 里的举报者永远不是 control；
  * - 于是「已封禁」这条分支用 `ReportStore.report(..., control = true)` 预置，
  *   再走 WS 举报一次，验证的是**封禁之后那半段**（删图、清存档、广播撤回）确实跑通。
