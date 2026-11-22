@@ -192,9 +192,8 @@
         }
 
         function createRoom() {
-            if (!Play.send({ type: 'create', game: GAME, name: roomTitleOf() })) {
+            if (!Play.createRoom(GAME, roomTitleOf())) {
                 Play.toast('还没连上服务器，正在重连…');
-                Play.ensureLink();
             }
         }
 

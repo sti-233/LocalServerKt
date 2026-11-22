@@ -386,6 +386,9 @@ abstract class GameEngine(val game: String) {
                     put("spoken", JsonPrimitive(s.id in spoken))
                     // 观战者不进 alive、不发词、不投票，只留在列表里让大家知道他在
                     put("spectating", JsonPrimitive(s.id in room.spectators))
+                    // AI 座位：前端据此显示「机器人」标签并允许房主直接移出
+                    // （AI 恒 online，若沿用「只能踢离线的人」那条判据就永远踢不掉）
+                    put("ai", JsonPrimitive(s.isAI))
                     val r = visibleRole(room, seatId, s.id)
                     put("role", if (r == null) JsonNull else JsonPrimitive(r))
                 })
@@ -784,6 +787,29 @@ object Play {
                                 if (game !in GAMES) throw PlayError("未知的游戏")
                                 // 这一栏现在填的是**房间别名**，不是玩家昵称
                                 val title = cleanName(obj["name"]?.jsonPrimitive?.contentOrNull, "")
+                                // 一个人同时只能当一间房的房主：已经当着房主时，
+                                // 默认拒绝并带上旧房号，由前端问一句「要不要解散旧的再建」；
+                                // 用户确认后带 disband=1 再来一次，才真的把旧房拆掉。
+                                // 服务端不自己弹确认，也不默认替用户做这个决定 ——
+                                // 静默解散会让还在房里的人莫名其妙被踢回大厅。
+                                val oldAsHost = roomHostedBy(ownerKey)
+                                if (oldAsHost != null) {
+                                    val force = obj["disband"]?.jsonPrimitive?.booleanOrNull ?: false
+                                    if (!force) {
+                                        frame(buildJsonObject {
+                                            put("type", JsonPrimitive("err"))
+                                            put("text", JsonPrimitive("你已经有一间房了，要解散「${oldAsHost.title.ifEmpty { oldAsHost.id }}」再建新的吗"))
+                                            put("code", JsonPrimitive("HOSTING"))
+                                            put("room", JsonPrimitive(oldAsHost.id))
+                                            put("title", JsonPrimitive(oldAsHost.title))
+                                            put("game", JsonPrimitive(oldAsHost.game))
+                                        })
+                                        continue
+                                    }
+                                    // 解散旧房时**不要关自己这条连接**：它是本页唯一的出站队列，
+                                    // 关掉之后新房间的 joined/state 一封都发不出来。
+                                    closeRoom(oldAsHost, "房主建了新房间，旧房间已解散", except = outbox)
+                                }
                                 sweep()
                                 ensureTicker()
                                 val roomId = newRoomId()
@@ -817,7 +843,45 @@ object Play {
                                 // 刷新页面走的是 resume（带 sessionStorage 里的 seat），不受这里影响。
                                 val multiTab = obj["multiTab"]?.jsonPrimitive?.booleanOrNull ?: false
                                 ensureTicker()
+                                // 一个人同时只能当一间房的房主，反过来也成立：
+                                // **以客人身份进别人的房间时，自己不该还是别处的房主**。
+                                // 否则他会同时挂着「某房房主」与「这房的客人」两个身份，
+                                // 大厅里那间房谁也管不了（房主人在别的屋里）。
+                                // 与建房的规矩一样：先拒一次、带上旧房号让前端问，
+                                // 用户确认后带 disband=1 再来，才真的退出旧房。
+                                val hosted = roomHostedBy(ownerKey)
+                                val joiningOwnRoom = hosted != null && hosted.id == roomId
+                                val force = obj["disband"]?.jsonPrimitive?.booleanOrNull ?: false
+                                if (hosted != null && !joiningOwnRoom && !force) {
+                                    frame(buildJsonObject {
+                                        put("type", JsonPrimitive("err"))
+                                        put(
+                                            "text",
+                                            JsonPrimitive(
+                                                "你正在当房间「${hosted.title.ifEmpty { hosted.id }}」的房主，" +
+                                                    "要退出它再加入这间吗"
+                                            )
+                                        )
+                                        put("code", JsonPrimitive("HOSTING"))
+                                        put("intent", JsonPrimitive("join"))
+                                        // room/title 是**自己那间旧房**，target 才是想进的房
+                                        put("room", JsonPrimitive(hosted.id))
+                                        put("title", JsonPrimitive(hosted.title))
+                                        put("game", JsonPrimitive(hosted.game))
+                                        put("target", JsonPrimitive(roomId))
+                                    })
+                                    continue
+                                }
+                                if (hosted != null && !joiningOwnRoom) {
+                                    // 先**只读**确认目标房还能进，再拆自己的旧房：
+                                    // 目标房已经开局/满了的时候，不能让人白白丢掉一整间房。
+                                    // 两次校验共用 [checkJoinable]，免得两处判据写漂。
+                                    synchronized(room) { checkJoinable(room, ownerKey, multiTab) }
+                                    // 拆旧房时不能关自己这条连接（本页唯一的出站队列）
+                                    closeRoom(hosted, "房主去了别的房间，旧房间已解散", except = outbox)
+                                }
                                 synchronized(room) {
+                                    checkJoinable(room, ownerKey, multiTab)
                                     val mine = if (multiTab) null else room.seatByOwner(ownerKey)
                                     if (mine != null) {
                                         val wasOnline = mine.online
@@ -890,24 +954,9 @@ object Play {
                                 val room = boundRoom?.let { rooms[it] } ?: throw PlayError("尚未加入房间")
                                 val seatId = boundSeat ?: throw PlayError("尚未加入房间")
                                 if (room.hostSeat != seatId) throw PlayError("只有房主可以解散房间")
-                                val id = room.id
-                                val notice = buildJsonObject {
-                                    put("type", JsonPrimitive("closed"))
-                                    put("room", JsonPrimitive(id))
-                                    put("text", JsonPrimitive("房主解散了房间"))
-                                }.toString()
-                                synchronized(room) {
-                                    room.seats.keys.forEach { sid ->
-                                        conns["$id|$sid"]?.let {
-                                            it.trySend(notice)
-                                            it.close()
-                                        }
-                                        conns.remove("$id|$sid")
-                                    }
-                                    room.seats.values.forEach { it.online = false }
-                                    room.engine.endGame(room)
-                                }
-                                rooms.remove(id)
+                                // 用公共的 closeRoom：建房时「解散旧房」走的是同一条路，
+                                // 两处各写一遍必然会有一边忘了摘连接或忘了 endGame
+                                closeRoom(room, "房主解散了房间")
                                 boundRoom = null
                                 boundSeat = null
                             }
@@ -1061,14 +1110,15 @@ object Play {
 
             // 房主在开局前把离线的人清出去：座位一直挂着，人数校验（尤其是
             // 「开局要求全员在线」）就永远过不去，等一个不会再回来的人没有意义。
+            // AI 座位也可以移出 —— 它恒 online，按「只踢离线的」永远清不掉一个加错的 AI。
             "kick" -> {
                 if (!isHost) throw PlayError("只有房主可以移出玩家")
                 if (engine.phase != "waiting") throw PlayError("游戏开始后不能移出玩家")
                 val target = data["seat"]?.jsonPrimitive?.contentOrNull ?: throw PlayError("缺少 seat")
                 if (target == seatId) throw PlayError("不能把自己移出房间")
                 val seat = room.seats[target] ?: throw PlayError("该玩家不在房间里")
-                // 只踢离线的：在线的让人家自己走，房主随手一点就把活人赶出去太危险
-                if (seat.online) throw PlayError("只能移出已经离线的玩家")
+                // 只踢离线的与 AI：在线的真人让人家自己走，房主随手一点就把活人赶出去太危险
+                if (seat.online && !seat.isAI) throw PlayError("只能移出已经离线的玩家或 AI")
                 room.seats.remove(target)
                 room.spectators.remove(target)
                 conns.remove("${room.id}|$target")
@@ -1175,6 +1225,68 @@ object Play {
     }
 
     // ===== 工具 =====
+
+    /**
+     * 这个账号此刻当着房主的房间（没有则 null）。
+     *
+     * 判据是「座位还在、且 owner 对得上」——房主出局后 [GameEngine.ensureHost] 会把
+     * `hostSeat` 转给下一个人，那时他就不再是房主，也不该被这条规则拦住。
+     * AI 座位永远不是房主，不必排除：它们的 owner 是 `ai:<随机 id>`，与真人不可能相同。
+     */
+    private fun roomHostedBy(ownerKey: String): Room? {
+        if (ownerKey.isEmpty()) return null
+        return rooms.values.firstOrNull { r ->
+            val host = r.seats[r.hostSeat] ?: return@firstOrNull false
+            host.owner == ownerKey && !host.isAI
+        }
+    }
+
+    /**
+     * 这一条 join 能不能成（不能则抛 [PlayError]）。
+     *
+     * 抽出来是因为「房主退出旧房再进新房间」要先**只读**验一遍目标房：
+     * 目标房已开局/已满时直接拒掉，不能让用户白丢一间房。
+     * 真正入座前还会再验一次（中间隔着 closeRoom，状态可能被并发改掉），
+     * 两处共用这一份判据，不会写漂。
+     */
+    private fun checkJoinable(room: Room, ownerKey: String, multiTab: Boolean) {
+        // 多标签页开着时不接管旧座位，等于新开一个，所以只按「能不能加新座」判
+        if (!multiTab && room.seatByOwner(ownerKey) != null) return
+        if (room.engine.phase != "waiting") throw PlayError("游戏已经开始，无法加入")
+        if (room.seats.size >= MAX_SEATS) throw PlayError("房间已满")
+    }
+
+    /**
+     * 关闭一间房：通知房内每条连接（`closed` 帧）后清空它。
+     *
+     * 房主主动解散、以及「建新房时解散旧房」共用这一条路径 —— 少写一遍，
+     * 就不会出现某一条分支忘了摘 `conns` 或忘了 `endGame` 的情况。
+     *
+     * @param except 这条连接**不关**（只从 `conns` 里摘掉），留给调用方重新 bind。
+     *   「建新房时解散旧房」必须传自己的出站队列：把自己的 Channel 关掉之后，
+     *   新房间的所有帧都发不出去，房主会停在一个什么都不动的页面上。
+     */
+    private fun closeRoom(room: Room, text: String, except: Channel<String>? = null) {
+        val id = room.id
+        val notice = buildJsonObject {
+            put("type", JsonPrimitive("closed"))
+            put("room", JsonPrimitive(id))
+            put("text", JsonPrimitive(text))
+        }.toString()
+        synchronized(room) {
+            room.seats.keys.forEach { sid ->
+                val conn = conns["$id|$sid"]
+                if (conn != null && conn !== except) {
+                    conn.trySend(notice)
+                    conn.close()
+                }
+                conns.remove("$id|$sid")
+            }
+            room.seats.values.forEach { it.online = false }
+            room.engine.endGame(room)
+        }
+        rooms.remove(id)
+    }
 
     private fun newRoomId(): String {
         repeat(20) {

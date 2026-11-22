@@ -467,9 +467,11 @@
                 // 报单/报双提示：服务端按剩余张数下发，前端只呈现
                 if (started && counts[p.id] === 1) row.appendChild(Play.el('span', 'tag', '报单'));
                 else if (started && counts[p.id] === 2) row.appendChild(Play.el('span', 'tag', '报双'));
+                if (p.ai) row.appendChild(Play.el('span', 'tag tag-ai', '机器人'));
                 if (p.online === false) row.appendChild(Play.el('span', 'tag', '离线'));
+                // 能移出的是离线的人和 AI：AI 恒 online，按「只踢离线的」永远清不掉
                 var canKick = state && state.isHost && state.phase === 'waiting';
-                if (canKick && p.online === false && !p.me) {
+                if (canKick && !p.me && (p.ai || p.online === false)) {
                     var kick = Play.el('button', 'tag kick', '移出');
                     kick.type = 'button';
                     kick.onclick = function () {
@@ -724,9 +726,8 @@
         }
 
         function createRoom() {
-            if (!Play.send({ type: 'create', game: GAME, name: roomTitleOf() })) {
+            if (!Play.createRoom(GAME, roomTitleOf())) {
                 Play.toast('还没连上服务器，正在重连…');
-                Play.ensureLink();
             }
         }
 

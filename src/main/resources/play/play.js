@@ -143,6 +143,9 @@
             // 不放弃的话，之后每掉一次线、每重连一次都会再发一次同一个 join，
             // 页面就一直在「重连 → 被拒 → 再来」的循环里刷同一条 toast。
             if (pendingRoom) dropPending();
+            // 已经是另一间房的房主：先问用户要不要解散旧房（详见 handleHosting）。
+            // 处理完就不再往下发，免得页面再弹一条「你已经有一间房了」的 toast。
+            if (msg.code === 'HOSTING' && handleHosting(msg)) return;
             // 第二个参数透传结构化原因码（T7 不可出原因契约）：
             // 只有斗地主页的 onError 会读它；其它游戏的 onError 只收一个参数，天然忽略第二个。
             fire('onError', msg.text || '出错了', msg.code);
@@ -335,6 +338,73 @@
     /** 放弃「连上后再自动进」这个待办（加入被拒时要清掉，否则每次重连都再撞一次）。 */
     function dropPending() {
         pendingRoom = '';
+    }
+
+    /* ================= 建房 / 进房（一个人同时只能当一间房的房主） ================= */
+
+    // 上一次 create 的意图：收到 HOSTING 拒绝后要拿它重发，页面不必再传一遍参数
+    var lastCreate = null;
+    // 正在等用户回答「要不要解散旧房」，避免连点按钮弹出好几个确认框
+    var askingDisband = false;
+
+    /**
+     * 建房间。
+     *
+     * 一个人同时只能当一间房的房主 —— 服务端发现你已经是房主时会回一条
+     * `code:"HOSTING"` 的错（带着旧房号），这里问一句；确认后带 `disband:true`
+     * 重发，旧房解散、新房建起，旧房里其他人会收到 `closed` 回大厅。
+     *
+     * 为什么确认放在前端而不是服务端自己建：解散是一屋子人的事，
+     * 不该因为房主点了「创建」就静默发生。
+     */
+    function createRoom(game, title) {
+        lastCreate = { game: game, title: title || '' };
+        if (!send({ type: 'create', game: game, name: title || '' })) {
+            ensureLink();
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * 收到 HOSTING 拒绝：问一句，用户同意就退出旧房重发。返回 true 表示已处理。
+     *
+     * 同一个原因码覆盖两种意图 —— 服务端用 `intent` 区分：
+     * - `intent:"create"`（默认）：你当着房主又要建新房 → 解散旧的再建；
+     * - `intent:"join"`：你当着房主又要进别人的房 → 退出旧房再进。
+     * 两种情况都必须**用户先点头**：旧房里可能还有别人，静默解散等于把人踢回大厅。
+     */
+    function handleHosting(msg) {
+        if (askingDisband) return true;
+        var joining = msg.intent === 'join';
+        var old = msg.title || msg.room || '现有房间';
+        // 重发时用的意图：join 时目标房号在 msg.target，create 时在 lastCreate
+        var target = msg.target || '';
+        if (!joining && !lastCreate) return false;
+
+        askingDisband = true;
+        var ok = false;
+        try {
+            ok = window.confirm(joining
+                ? ('你正在当房间「' + old + '」的房主。\n' +
+                    '加入别的房间会先退出它 —— 要退出「' + old + '」、加入这间吗？\n' +
+                    '（退出后那间房会解散，房里的其他人会被送回大厅）')
+                : ('你已经是房间「' + old + '」的房主了。\n' +
+                    '一个人同时只能当一间房的房主 —— 要解散它、另开新房间吗？\n' +
+                    '（解散后房里的其他人会被送回大厅）'));
+        } finally {
+            askingDisband = false;
+        }
+        if (!ok) return true;
+
+        if (joining) {
+            if (!target) return true;
+            send({ type: 'join', room: target, disband: true });
+            return true;
+        }
+        var c = lastCreate;
+        send({ type: 'create', game: c.game, name: c.title || '', disband: true });
+        return true;
     }
 
     /**
@@ -595,7 +665,8 @@
             return;
         }
         // 只在开局前给房主「移出」按钮：对局中踢人会让存活名单与人数校验错位，
-        // 服务端也拒（只能移出已经离线的玩家）
+        // 服务端也拒。能移出的是**离线的人**和 **AI** —— AI 恒 online，
+        // 若沿用「只踢离线的」那条判据，加错一个 AI 就再也清不掉了。
         var canKick = state && state.isHost && state.phase === 'waiting';
         players.forEach(function (p) {
             var row = el('div', 'player' + (p.me ? ' me' : '') + (p.alive === false ? ' dead' : ''));
@@ -610,8 +681,9 @@
                 row.appendChild(el('span', 'tag ' + (p.alive === false ? 'tag-dead' : 'tag-alive'),
                     p.alive === false ? '出局' : '存活'));
             }
+            if (p.ai) row.appendChild(el('span', 'tag tag-ai', '机器人'));
             if (p.online === false) row.appendChild(el('span', 'tag', '离线'));
-            if (canKick && p.online === false && !p.me) {
+            if (canKick && !p.me && (p.ai || p.online === false)) {
                 var kick = el('button', 'tag kick', '移出');
                 kick.type = 'button';
                 kick.onclick = function () {
@@ -729,6 +801,7 @@
         wantRoom: wantRoom,
         findRoom: findRoom,
         requestJoin: requestJoin,
+        createRoom: createRoom,
         autoJoinPending: autoJoinPending,
         setPending: setPending,
         dropPending: dropPending,

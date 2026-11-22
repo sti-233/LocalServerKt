@@ -229,6 +229,8 @@ button { font-family: inherit; }
 .tag-alive { color: var(--text-2); }
 .tag-dead { color: var(--danger); background: var(--danger-soft); border-color: var(--danger-border); }
 .tag-wolf { color: var(--pink); background: var(--pink-soft); border-color: var(--pink-border); }
+/* AI 座位：淡一点，别和真人混淆（房主可以像移出离线玩家一样把它移出） */
+.tag-ai { color: var(--text-2); border-style: dashed; }
 /* 房主在开局前移出离线玩家：贴着「离线」标签，做得像标签但可点 */
 .tag.kick {
     color: var(--danger);
