@@ -601,6 +601,29 @@ class PlayDoudizhu(
         val aiCount = room.seats.values.count { it.isAI }
         put("aiCount", JsonPrimitive(aiCount))
         put("hasAI", JsonPrimitive(aiCount > 0))
+
+        // 机器人当农民时，能看到另一个农民的手牌以便配合（「队友的牌对我方不设防」）。
+        //
+        // 只给 **AI 农民** 下发，且只给 *农民队友* 的那一份：
+        // - 真人座位永远是 null —— 前端拿到就等于开天眼，防泄漏铁律针对的是这个；
+        // - 地主座位永远是 null —— 地主是对手，看农民手牌等于作弊；
+        // - 还没定地主（叫分阶段）时也没有「队友」可言，一律 null。
+        // 键名刻意与 hand 区分开（`partnerHand` 只喂给 AI，前端不应据此渲染）。
+        val partnerHand = buildJsonArray {
+            val viewerIsPeasant = landlordSeat.isNotEmpty() &&
+                seatId != landlordSeat && seatId in order
+            if (viewerIsPeasant && room.seats[seatId]?.isAI == true) {
+                val mate = order.firstOrNull { it != seatId && it != landlordSeat }
+                hands[mate]?.forEach { c ->
+                    add(buildJsonObject {
+                        put("rank", JsonPrimitive(c.rank))
+                        put("suit", JsonPrimitive(c.suit))
+                        put("label", JsonPrimitive(c.label()))
+                    })
+                }
+            }
+        }
+        put("partnerHand", partnerHand)
         put(
             "canAddAI",
             JsonPrimitive(room.hostSeat == seatId && phase == "waiting" && aiCount < 2)
