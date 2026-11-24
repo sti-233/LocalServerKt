@@ -66,6 +66,13 @@ class PlayDoudizhuAi(private val random: Random = Random()) {
         val threatCount: Int,
         /** 桌面这手是不是队友出的。 */
         val tableIsPartner: Boolean,
+        /**
+         * 困难模式：全部对手的手牌（座位 → 牌）。常规模式为空。
+         *
+         * 只有 [Play.Room.ddzHardMode] 打开、且本座位是 AI 时才非空，
+         * 由引擎按座位裁剪后下发，AI 自己不推断任何东西。
+         */
+        val opponentsHands: Map<String, List<DoudizhuCard>>,
     )
 
     /** 从裁剪 state 选一个动作；返回 null 表示当下无我的回合/局面已结束。 */
@@ -131,7 +138,7 @@ class PlayDoudizhuAi(private val random: Random = Random()) {
         val tableCombo = comboFromLabels(table.jsonArray)
             ?: return Move("pass", JsonObject(emptyMap())) // 桌面牌无法解析 → 保守不出
         val beatable = combos.filter { DoudizhuCompare.canBeat(it, tableCombo) }
-        return chooseBeat(hand, beatable, ctx)
+        return chooseBeat(hand, beatable, ctx, tableCombo)
     }
 
     /** 自由首引：能一手走完就走完，其次喂队友，最后按「剩余手数 + 控制牌代价」挑最优。 */
@@ -162,6 +169,7 @@ class PlayDoudizhuAi(private val random: Random = Random()) {
         hand: List<DoudizhuCard>,
         beatable: List<CardCombo>,
         ctx: Ctx,
+        tableCombo: CardCombo,
     ): Move {
         if (beatable.isEmpty()) return Move("pass", JsonObject(emptyMap()))
 
@@ -173,9 +181,40 @@ class PlayDoudizhuAi(private val random: Random = Random()) {
             return Move("pass", JsonObject(emptyMap()))
         }
 
+        // 困难模式：知道对手手里还有什么，就能判断「这一手压完对手还接不接得住」。
+        // 压完对手全接不住 → 相当于把牌权握死了，这时可以放心用大牌；
+        // 压完对手还能轻松压回来 → 别浪费控制牌，先过。常规模式下 lockable() 恒 false，
+        // 这段不改变任何既有行为。
+        if (ctx.opponentsHands.isNotEmpty()) {
+            val locking = beatable.filter { lockable(it, ctx) }
+            if (locking.isNotEmpty()) {
+                // 能锁住牌权时，优先挑「剩余手数最少」的那一手，走牌最快
+                val best = pickBest(locking) { c -> planPlays(removeCards(hand, c)) * 10.0 + c.mainRank * 0.4 }
+                return playMove(best)
+            }
+            // 压完对手仍能接住，且自己这一手既走不完也不锁牌 → 省牌，过
+            val cheap = beatable.filter { planPlays(removeCards(hand, it)) < planPlays(hand) }
+            if (cheap.isEmpty() && ctx.threatCount > 2) {
+                return Move("pass", JsonObject(emptyMap()))
+            }
+        }
+
         val best = pickBest(beatable) { c -> beatCost(c, hand, ctx) }
         return playMove(best)
     }
+
+    /**
+     * 困难模式专用：这一手打出去之后，**所有对手**是不是都接不住了。
+     *
+     * 判据是「每个对手的手牌里都找不出能压过它的合法组合」—— 对手手牌来自
+     * 引擎在困难模式下额外下发的 `partnerHand`，不是 AI 自己推断的。
+     * 只在能看见全部对手时才有意义（[Ctx.opponentsHands] 非空）。
+     */
+    private fun lockable(combo: CardCombo, ctx: Ctx): Boolean =
+        ctx.opponentsHands.values.all { cards ->
+            if (cards.isEmpty()) return@all true // 已经出完了，自然接不住
+            enumerateCombos(cards).none { DoudizhuCompare.canBeat(it, combo) }
+        }
 
     // ===== 农民配合：喂队友 =====
 
@@ -497,17 +536,61 @@ class PlayDoudizhuAi(private val random: Random = Random()) {
             partnerHand = partnerHandOf(state),
             threatCount = threatCount,
             tableIsPartner = partnerSeat != null && tableOwner == partnerSeat,
+            opponentsHands = opponentHandsOf(state, seat, isLandlord, landlordSeat),
         )
+    }
+
+    /**
+     * 弹幕对手手牌：只有困难模式下引擎才会给 AI 下发（每张牌带 `seat` 标明归属）。
+     *
+     * 常规模式下 `partnerHand` 只有队友那一份，这里会把它过滤掉 —— 它已经由
+     * [Ctx.partnerHand] 单独承载，混进对手集合会让 AI 把自己的队友当成敌人来针对。
+     */
+    private fun opponentHandsOf(
+        state: JsonObject,
+        seat: String,
+        isLandlord: Boolean,
+        landlordSeat: String?,
+    ): Map<String, List<DoudizhuCard>> {
+        if (landlordSeat == null) return emptyMap()
+        val arr = state["partnerHand"] as? JsonArray ?: return emptyMap()
+        val grouped = LinkedHashMap<String, MutableList<DoudizhuCard>>()
+        arr.forEach { item ->
+            val o = item as? JsonObject ?: return@forEach
+            val who = o["seat"]?.jsonPrimitive?.contentOrNull ?: return@forEach
+            val rank = o["rank"]?.jsonPrimitive?.intOrNull ?: return@forEach
+            val suit = o["suit"]?.jsonPrimitive?.contentOrNull ?: ""
+            grouped.getOrPut(who) { mutableListOf() }.add(DoudizhuCard(rank, suit))
+        }
+        // 只留真正的对手：不是自己、也不是农民队友
+        val mate = if (isLandlord) null else grouped.keys.firstOrNull { it != seat && it != landlordSeat }
+        return grouped.filterKeys { it != seat && it != mate }
     }
 
     /** 只读 state 里的本人手牌，构造全新对象，不碰引擎内部 hands。 */
     private fun handOf(state: JsonObject): List<DoudizhuCard> = cardsOf(state["hand"])
 
     /**
-     * 队友手牌：只有「机器人 + 农民」的 state 里才有内容。
-     * 真人座位与地主座位拿到的是空数组，这里直接当空处理，不做任何推断。
+     * 队友手牌：常规模式下只有「机器人 + 农民」的 state 里才有内容；
+     * 困难模式下同一个字段还混着对手的牌，故按 `seat` 过滤出队友那一份。
+     * 真人座位拿到的是空数组，这里直接当空处理，不做任何推断。
      */
-    private fun partnerHandOf(state: JsonObject): List<DoudizhuCard> = cardsOf(state["partnerHand"])
+    private fun partnerHandOf(state: JsonObject): List<DoudizhuCard> {
+        val arr = state["partnerHand"] as? JsonArray ?: return emptyList()
+        val partnerSeat = state.str("landlordSeat")?.let { landlord ->
+            val me = state.str("seat") ?: ""
+            (state["handCounts"] as? JsonObject)?.keys
+                ?.firstOrNull { it != me && it != landlord }
+        } ?: return emptyList()
+        return arr.mapNotNull { item ->
+            val o = item as? JsonObject ?: return@mapNotNull null
+            // 困难模式下每张牌都带 seat；常规模式（老格式）没带，就整份都算队友的
+            val who = o["seat"]?.jsonPrimitive?.contentOrNull
+            if (who != null && who != partnerSeat) return@mapNotNull null
+            val rank = o["rank"]?.jsonPrimitive?.intOrNull ?: return@mapNotNull null
+            DoudizhuCard(rank, o["suit"]?.jsonPrimitive?.contentOrNull ?: "")
+        }
+    }
 
     private fun cardsOf(el: JsonElement?): List<DoudizhuCard> =
         (el as? JsonArray).orEmpty().mapNotNull { item ->
