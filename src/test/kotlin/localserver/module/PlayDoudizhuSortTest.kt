@@ -44,11 +44,14 @@ class PlayDoudizhuSortTest {
         val r = room()
         assertEquals(null, r.engine.start(r))
         val e = r.engine as PlayDoudizhu
-        // 地主叫 3 分立即定地主，拿走 3 张底牌后再验证
-        e.action(r, "s0", "bid", kotlinx.serialization.json.buildJsonObject {
+        // 座次每局打乱，先叫分的不一定是 s0：按服务端下发的 turnSeat 叫，再取实际地主验证
+        val first = e.gameState(r, "s0")["turnSeat"]!!.jsonPrimitive.content
+        e.action(r, first, "bid", kotlinx.serialization.json.buildJsonObject {
             put("score", kotlinx.serialization.json.JsonPrimitive(3))
         })
-        val hand: List<Int> = e.gameState(r, "s0")["hand"]!!.jsonArray.map {
+        val landlord = e.gameState(r, first)["landlordSeat"]!!.jsonPrimitive.content
+        assertEquals(first, landlord, "叫到 3 分应立即成为地主")
+        val hand: List<Int> = e.gameState(r, landlord)["hand"]!!.jsonArray.map {
             it.jsonObject["rank"]!!.jsonPrimitive.int
         }
         assertEquals(20, hand.size, "地主 17 + 底牌 3")

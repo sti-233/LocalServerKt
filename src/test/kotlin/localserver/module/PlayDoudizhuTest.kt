@@ -29,7 +29,7 @@ class PlayDoudizhuTest {
         room.hostSeat = "s0"
         val f = Play.Room::class.java.getDeclaredField("engine")
         f.isAccessible = true
-        f.set(room, PlayDoudizhu(java.util.Random(20261122L)))
+        f.set(room, PlayDoudizhu(java.util.Random(20261122L), shuffleSeats = false))
         return room
     }
 

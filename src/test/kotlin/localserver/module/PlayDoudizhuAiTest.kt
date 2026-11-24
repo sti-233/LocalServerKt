@@ -185,7 +185,7 @@ class PlayDoudizhuAiTest {
         room.hostSeat = "s0"
         val f = Play.Room::class.java.getDeclaredField("engine")
         f.isAccessible = true
-        f.set(room, PlayDoudizhu(Random(20261122L)))
+        f.set(room, PlayDoudizhu(Random(20261122L), shuffleSeats = false))
         val engine = room.engine as PlayDoudizhu
         engine.start(room)
 

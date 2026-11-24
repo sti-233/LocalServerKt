@@ -22,7 +22,7 @@ import kotlin.test.assertTrue
  */
 class DoudizhuRejectCodeTest {
 
-    private fun engine(): PlayDoudizhu = PlayDoudizhu(Random(20261122L))
+    private fun engine(): PlayDoudizhu = PlayDoudizhu(Random(20261122L), shuffleSeats = false)
 
     private fun method(name: String, vararg types: Class<*>): Method =
         PlayDoudizhu::class.java.getDeclaredMethod(name, *types).also { it.isAccessible = true }

@@ -131,15 +131,24 @@ class PlayRouteTest {
                 put("action", JsonPrimitive("start"))
                 put("data", JsonObject(emptyMap()))
             })
-            readUntil("state")
+            var st = readUntil("state")["state"]!!.jsonObject
 
-            // 开局在 bidding 阶段：先由房主叫 3 分当地主进入 playing
-            sendJson(buildJsonObject {
-                put("type", JsonPrimitive("action"))
-                put("action", JsonPrimitive("bid"))
-                put("data", buildJsonObject { put("score", JsonPrimitive(3)) })
-            })
-            readUntil("state")
+            // 座次每局打乱，先叫分的不一定是房主：按服务端下发的 isMyTurn 推进，
+            // 轮到自己就叫 3 分（叫到 3 分立即定地主）；AI 座位由 tick 自动叫分。
+            // 注意不能「无条件再读一帧」：轮到房主而没人行动时服务端不会主动推送，会一直等。
+            var guard = 0
+            while (st["phase"]!!.jsonPrimitive.content != "playing" && guard++ < 40) {
+                if (st["isMyTurn"]!!.jsonPrimitive.boolean) {
+                    sendJson(buildJsonObject {
+                        put("type", JsonPrimitive("action"))
+                        put("action", JsonPrimitive("bid"))
+                        put("data", buildJsonObject { put("score", JsonPrimitive(3)) })
+                    })
+                }
+                st = readUntil("state")["state"]!!.jsonObject
+            }
+            assertEquals("playing", st["phase"]!!.jsonPrimitive.content,
+                "叫分应已结束并进入出牌阶段")
 
             // 提交空出牌：服务端拒绝，err 帧应带 code=EMPTY_PLAY（T7 原因数据契约）
             sendJson(buildJsonObject {

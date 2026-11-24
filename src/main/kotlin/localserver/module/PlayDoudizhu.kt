@@ -1,6 +1,7 @@
 package localserver.module
 
 import kotlinx.serialization.json.*
+import java.util.Collections
 import java.util.Random
 
 /**
@@ -33,7 +34,12 @@ class PlayDoudizhu(
      */
     private val aiFactory: (String) -> PlayDoudizhuAi = { seat ->
         PlayDoudizhuAi(Random(seat.hashCode().toLong() xor AI_SEED_SALT))
-    }
+    },
+    /**
+     * 每局开始是否打乱座次。生产恒 true；测试可传 false，让固定种子用例继续保持
+     * 「座位插入序 = 叫分序 = 出牌序」的确定性（如「s0 的下家是 s1」）—— 与 [PlayUno] 同口径。
+     */
+    private val shuffleSeats: Boolean = true
 ) : GameEngine(Play.DOUDIZHU) {
 
     /** 各 AI 座位专属的决策器，惰性创建、按座位隔离。 */
@@ -49,7 +55,7 @@ class PlayDoudizhu(
     override val votePhase: String = "vote"
     override val usesDiscussFlow: Boolean = false
 
-    /** 参战座位顺序（座位表插入序），三人固定。 */
+    /** 参战座位顺序（本局出牌序，每次发牌前按 [shuffleSeats] 重排）。 */
     private val order = ArrayList<String>()
 
     /** 座位 -> 手牌（只用来裁决，下发时按座位裁剪）。 */
@@ -108,10 +114,22 @@ class PlayDoudizhu(
         return null
     }
 
-    /** 洗牌并发牌：每人 17 张、留 3 张底牌（R-01/R-04）。 */
+    /**
+     * 洗牌并发牌：每人 17 张、留 3 张底牌（R-01/R-04）。
+     *
+     * 发牌前按 [shuffleSeats] 重排本局座次（与 UNO 同一口径）：叫分顺序、出牌方向、
+     * 前端玩家列表都跟着 [order] 走，同一群人连开两局上下家不再固定 ——
+     * 否则固定座次会让「谁先叫分、谁在地主下家」变成可预期的固定优势。
+     * 全不叫重发时传的是上一局的 [order]，再洗一次，仍是一局一个新的排列。
+     */
     private fun deal(room: Play.Room, seats: List<String>) {
         resetAll()
-        order.addAll(seats)
+        val shuffledSeats = ArrayList(seats)
+        if (shuffleSeats) Collections.shuffle(shuffledSeats, random)
+        order.addAll(shuffledSeats)
+        if (shuffleSeats) {
+            room.addLog("本局座次已打乱：" + order.joinToString(" → ") { room.nameOf(it) })
+        }
         val deck = DoudizhuCard.buildDoudizhuDeck().toMutableList()
         deck.shuffle(random)
         deckOverrideForTest?.invoke(deck)
@@ -445,6 +463,14 @@ class PlayDoudizhu(
             landlordSeat -> "地主"
             else -> "农民"
         }.takeIf { phase != "bidding" }
+
+    /**
+     * 玩家列表按本局打乱后的座次顺序展示 —— 否则前端仍按入座序显示，
+     * 即便服务端 [order] 已经洗过、叫分与出牌都按新序走，用户也看不出「每局打乱座位」的效果。
+     * 与 [PlayUno.seatOrder] 同口径：waiting 期 [order] 还是空的，退回入座序。
+     */
+    override fun seatOrder(room: Play.Room): Collection<String> =
+        if (order.isEmpty()) room.seats.keys else order
 
     // ===== 心跳：驱动 AI 座位自动叫分/出牌（T7 接入 T6 决策模块） =====
 
