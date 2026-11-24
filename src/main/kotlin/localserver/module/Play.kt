@@ -568,6 +568,21 @@ object Play {
          */
         var unoStacking: Boolean = true
 
+        /**
+         * 斗地主的「困难模式」，跨局保留。
+         *
+         * 开启后，机器人座位能看到**全场**手牌（不再只有农民队友那一份）：
+         * - AI 当地主 → 看得见两个农民；
+         * - 两个 AI 当农民（真人是地主）→ 两个机器人都看得见地主和彼此，并会互相配合。
+         *
+         * 纯机器人局（三个都是 AI）开不开没有区别 —— 它只在对人机混合局里生效，
+         * 由 [PlayDoudizhu.gameState] 按「本局是否有真人」决定。
+         *
+         * 放在房间上而不是引擎里，理由同 `unoStacking`：房主改一次就一直生效，
+         * 引擎每次开局只重置自己的对局状态，不该把房间级配置一起清掉。
+         */
+        var ddzHardMode: Boolean = false
+
         /** 自定义词组：`[平民词, 卧底词]`，恰好两个。null 表示用内置随机词库。 */
         var customGroup: List<String>? = null
 
@@ -1104,6 +1119,7 @@ object Play {
                 when (room.game) {
                     UNDERCOVER -> configUndercover(room, data)
                     UNO -> configUno(room, data)
+                    DOUDIZHU -> configDoudizhu(room, data)
                     else -> throw PlayError("这个游戏没有可配置项")
                 }
             }
@@ -1186,8 +1202,23 @@ object Play {
         }
     }
 
-    // ===== 广播 =====
+    /**
+     * 斗地主房间的配置：困难模式开关。
+     *
+     * 困难模式让机器人能看到全场手牌。**日志里不写「AI 能看所有人手牌」** ——
+     * 那是给玩家看的公开日志，写出来等于把「AI 作弊」摊在桌面上，破坏体验。
+     * 公开文案只说「困难模式」，具体实现留在引擎侧（见 [PlayDoudizhu.gameState]）。
+     * 这条约束同样适用于前端：页面只显示「困难模式已开启」，不解释它意味着什么。
+     */
+    private fun configDoudizhu(room: Room, data: JsonObject) {
+        data["hard"]?.jsonPrimitive?.let { el ->
+            val flag = el.booleanOrNull ?: throw PlayError("hard 必须是 true 或 false")
+            room.ddzHardMode = flag
+            room.addLog(if (flag) "困难模式已开启" else "困难模式已关闭")
+        }
+    }
 
+    // ===== 广播 =====
     /**
      * 给房间里**每个座位分别**生成状态再发。这是本模块唯一的防泄漏出口，
      * 不要改成「生成一份全量对象，循环发出去」。

@@ -609,21 +609,45 @@ class PlayDoudizhu(
         // - 地主座位永远是 null —— 地主是对手，看农民手牌等于作弊；
         // - 还没定地主（叫分阶段）时也没有「队友」可言，一律 null。
         // 键名刻意与 hand 区分开（`partnerHand` 只喂给 AI，前端不应据此渲染）。
+        //
+        // 困难模式（[Play.Room.ddzHardMode]）下这一份放宽成**全场除自己以外**的手牌，
+        // 但仍然只下发给 AI 座位；真人座位在这条路径上拿到的永远是空数组。
         val partnerHand = buildJsonArray {
             val viewerIsPeasant = landlordSeat.isNotEmpty() &&
                 seatId != landlordSeat && seatId in order
-            if (viewerIsPeasant && room.seats[seatId]?.isAI == true) {
-                val mate = order.firstOrNull { it != seatId && it != landlordSeat }
-                hands[mate]?.forEach { c ->
-                    add(buildJsonObject {
-                        put("rank", JsonPrimitive(c.rank))
-                        put("suit", JsonPrimitive(c.suit))
-                        put("label", JsonPrimitive(c.label()))
-                    })
+            val viewerIsAI = room.seats[seatId]?.isAI == true
+            // 困难模式也必须等定了地主才下发：叫分阶段还没有阵营，
+            // 让 AI 提前看到别人 17 张牌等于把叫分变成明牌，反而破坏对局。
+            val hard = room.ddzHardMode && landlordSeat.isNotEmpty()
+            if (viewerIsAI && seatId in order && (viewerIsPeasant || hard)) {
+                val visible = if (hard) {
+                    // 困难模式：全场除自己以外的所有手牌（AI 地主看两个农民，
+                    // AI 农民看地主和另一个农民），用来算「怎么才能赢」。
+                    order.filter { it != seatId }
+                } else {
+                    // 常规模式：只有农民队友的那一份
+                    listOfNotNull(order.firstOrNull { it != seatId && it != landlordSeat })
+                }
+                visible.forEach { who ->
+                    hands[who]?.forEach { c ->
+                        add(buildJsonObject {
+                            put("rank", JsonPrimitive(c.rank))
+                            put("suit", JsonPrimitive(c.suit))
+                            put("label", JsonPrimitive(c.label()))
+                            // 多人手牌拼在一个数组里，必须标出这是谁的牌，AI 才能分清
+                            // 哪一份是对手、哪一份是队友。
+                            put("seat", JsonPrimitive(who))
+                        })
+                    }
                 }
             }
         }
         put("partnerHand", partnerHand)
+
+        // 困难模式开关：前端只据此显示「困难模式已开启」，**不解释它意味着什么**
+        // （用户要求界面只显示生效，不提及 AI 可看所有人手牌）。
+        put("hardMode", JsonPrimitive(room.ddzHardMode))
+        put("canConfig", JsonPrimitive(room.hostSeat == seatId && phase == "waiting"))
         put(
             "canAddAI",
             JsonPrimitive(room.hostSeat == seatId && phase == "waiting" && aiCount < 2)

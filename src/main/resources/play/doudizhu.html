@@ -82,6 +82,20 @@
                         <span class="sec-count" id="hostPhase"></span>
                     </div>
                     <div id="hostBody" class="host-body"></div>
+
+                    <!--
+                      困难模式开关：只在等待期可改。
+                      文案刻意只说「困难模式」，不解释它意味着什么 ——
+                      把「AI 能看所有人手牌」写出来等于直接告诉玩家 AI 在作弊。
+                    -->
+                    <div class="field" id="hardField">
+                        <span class="field-label">困难模式</span>
+                        <select id="hardSelect" class="text-input">
+                            <option value="0">关闭（普通难度）</option>
+                            <option value="1">开启（困难难度）</option>
+                        </select>
+                        <p class="card-hint">开启后对局会更有挑战。开局后不能再改。</p>
+                    </div>
                 </div>
             </div>
 
@@ -148,6 +162,8 @@
         var hostPanel = Play.$('hostPanel');
         var hostBody = Play.$('hostBody');
         var hostPhase = Play.$('hostPhase');
+        var hardField = Play.$('hardField');
+        var hardSelect = Play.$('hardSelect');
         var logEl = Play.$('log');
         var actsEl = Play.$('acts');
         var tableEl = Play.$('table');
@@ -502,6 +518,8 @@
             if (state.highestBid) row('最高叫分', state.highestBid);
             if (state.bombCount) row('炸弹', state.bombCount);
             if (state.rocketCount) row('王炸', state.rocketCount);
+            // 困难模式只显示「生效」这一个事实，不解释它意味着什么
+            if (state.hardMode) row('难度', '困难模式');
         }
 
         function hostButton(label, cls, fn) {
@@ -516,6 +534,15 @@
             show(hostPanel, true);
             hostPhase.textContent = Play.phaseName(state.phase, GAME);
             Play.clear(hostBody);
+            // 困难模式开关只在等待期可改：开局后改会让已经打出去的牌无从解释（服务端也会拒）
+            if (state.phase === 'waiting') {
+                show(hardField, true);
+                if (document.activeElement !== hardSelect) {
+                    hardSelect.value = state.hardMode ? '1' : '0';
+                }
+            } else {
+                show(hardField, false);
+            }
             if (state.phase === 'waiting') {
                 if (state.canAddAI) {
                     hostBody.appendChild(hostButton('🤖 添加 AI 对手', '', function () {
@@ -745,6 +772,10 @@
             Play.copyText(room, function (ok) {
                 Play.toast(ok ? '房号已复制' : '复制失败，请手动复制');
             });
+        };
+
+        hardSelect.onchange = function () {
+            Play.action('config', { hard: hardSelect.value === '1' });
         };
 
         function sendChat() {

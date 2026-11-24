@@ -61,10 +61,25 @@ class PlayDoudizhuPartnerHandTest {
         assertTrue(landlord["partnerHand"]!!.jsonArray.isEmpty(),
             "地主是对手，不能看农民手牌")
 
-        // 只给「另一个农民」那一份，内容与其本人 hand 完全一致
-        assertEquals(humanPeasant["hand"]!!.jsonArray.toString(),
-            aiPeasant["partnerHand"]!!.jsonArray.toString(),
+        // 只给「另一个农民」那一份，内容与其本人 hand 一致。
+        // partnerHand 每张牌额外带 `seat` 标明归属（困难模式下会混着多人的牌），
+        // 比较时只比牌面三要素。
+        fun faces(arr: JsonArray) = arr.map {
+            val o = it.jsonObject
+            listOf(
+                o["rank"]!!.jsonPrimitive.int,
+                o["suit"]!!.jsonPrimitive.content,
+                o["label"]!!.jsonPrimitive.content,
+            )
+        }
+        assertEquals(faces(humanPeasant["hand"]!!.jsonArray),
+            faces(aiPeasant["partnerHand"]!!.jsonArray),
             "下发的应是队友手牌的完整副本")
+        // 且每张都标了归属，AI 才能分清是谁的牌
+        aiPeasant["partnerHand"]!!.jsonArray.forEach {
+            assertEquals("s2", it.jsonObject["seat"]!!.jsonPrimitive.content,
+                "常规模式下只有队友 s2 的那一份")
+        }
     }
 
     @Test
