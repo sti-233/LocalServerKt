@@ -1,6 +1,7 @@
 package localserver
 
 import localserver.module.Ai.aiRoute
+import localserver.module.Album.albumRoute
 import localserver.module.Chat.chatRoute
 import localserver.module.Control
 import localserver.module.Control.controlRoute
@@ -141,6 +142,7 @@ fun main() {
                 playStatusRoute()
             }
             aiRoute()
+            albumRoute()
             chatRoute()
             controlRoute()
             musicRoute()

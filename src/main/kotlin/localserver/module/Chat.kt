@@ -347,7 +347,10 @@ object Chat {
     private fun Route.pictures() = authenticate("auth") {
         get("/pictures") {
             val limit = (call.parameters["limit"]?.toIntOrNull() ?: 60).coerceIn(1, 200)
-            val user = PictureStore.userOf(call.request.local.remoteAddress)
+            // 相册页的「从表情包收录」面板也拉这个端点，它会带上 album 页的 WS 令牌；
+            // 走本机反代进来的客户端只有这样才看得见自己的表情包（见 Album.claimIp）。
+            // 令牌只在 album 页签发、也只有 album 页会用，聊天页不传就退回源地址。
+            val user = PictureStore.userOf(Album.claimIp(call.parameters["ct"], call.request.local.remoteAddress))
             // 被封禁的图不列进「从缓存选取」：文件已经删了，列出来也是裂图，
             // 点「发送」还会被服务端拒掉（见 handleSend 的 Banned 分支）
             val bannedNow = ReportStore.banned().toSet()
@@ -405,17 +408,19 @@ object Chat {
                     contentType = ContentType.Application.Json, status = HttpStatusCode.BadRequest)
                 return@post
             }
-            val user = PictureStore.userOf(call.request.local.remoteAddress)
-            val saved = when (val r = PictureStore.save(dataUrl, user)) {
-                is PictureStore.SaveResult.Ok -> r.saved
-                PictureStore.SaveResult.Banned -> {
+            // 落点改成了相册：保存先提交到 cache/album/review/（等 control 审核），
+            // 表情包目录 cache/picture/ 只放"从相册移过来"的那份，不再由这里写。
+            val user = PictureStore.userOf(Album.claimIp(call.parameters["ct"], call.request.local.remoteAddress))
+            val result = when (val r = AlbumStore.submit(dataUrl, user, "save")) {
+                is AlbumStore.Submit.Ok -> r
+                AlbumStore.Submit.Banned -> {
                     call.respondText(
                         """{"ok":false,"error":"这张图已被举报并撤下，不能再保存"}""",
                         contentType = ContentType.Application.Json, status = HttpStatusCode.Forbidden
                     )
                     return@post
                 }
-                PictureStore.SaveResult.Invalid -> {
+                AlbumStore.Submit.Invalid, AlbumStore.Submit.Missing -> {
                     call.respondText(
                         """{"ok":false,"error":"无效图片：需为 data:image/(png|jpeg|webp|gif|bmp|avif);base64,，且不超过 10MB"}""",
                         contentType = ContentType.Application.Json, status = HttpStatusCode.BadRequest
@@ -423,15 +428,28 @@ object Chat {
                     return@post
                 }
             }
-            Logger.debug("savePicture: ${saved.ref} (existed=${saved.existed})")
+            Logger.debug("savePicture: ${result.name} (existed=${result.existed}, approved=${result.approved})")
+            // 已审核进相册的给相册地址，还在审核区的给审核区地址 —— 前端据此提示不同的话
+            val ref = if (result.approved) {
+                "/album/img/${AlbumStore.dirNameOf(user)}/${result.name}"
+            } else {
+                "/album/img/${AlbumStore.REVIEW}/${result.name}"
+            }
             call.respondText(
                 buildJsonObject {
                     put("ok", JsonPrimitive(true))
-                    put("ref", JsonPrimitive(saved.ref))
-                    put("name", JsonPrimitive(saved.ref.substringAfterLast('/')))
-                    put("dir", JsonPrimitive(PictureStore.DIR + "/" + user))
+                    put("ref", JsonPrimitive(ref))
+                    put("name", JsonPrimitive(result.name))
+                    put("dir", JsonPrimitive(if (result.approved) {
+                        AlbumStore.ROOT + "/" + AlbumStore.dirNameOf(user)
+                    } else {
+                        AlbumStore.ROOT + "/" + AlbumStore.REVIEW
+                    }))
                     put("user", JsonPrimitive(user))
-                    put("existed", JsonPrimitive(saved.existed))
+                    put("existed", JsonPrimitive(result.existed))
+                    // approved=false 表示进了审核区，页面要说"已提交，等待审核"
+                    put("approved", JsonPrimitive(result.approved))
+                    put("pending", JsonPrimitive(!result.approved))
                 }.toString(),
                 contentType = ContentType.Application.Json
             )

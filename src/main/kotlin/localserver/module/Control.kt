@@ -30,12 +30,16 @@ object Control {
         remoteAddress.startsWith("127.0.0.1")
 
     /**
-     * 供 [serverStatusRoute] 判断 control 豁免。
+     * 页面/接口里判「这个请求方是不是 control」的统一入口（[allowed] 的转发）。
      *
-     * 抽成 var 只为测试可替换：测试宿主的 remoteAddress 固定，没法在路由层模拟
-     * control 网段的来源 IP（与 VideoGate.isControl 同一套路）。
+     * 抽成 var 只为测试可替换：测试宿主的 remoteAddress 固定为 localhost，
+     * 没法在路由层模拟白名单内的来源 IP（与 VideoGate.isControl 同一套路）。
+     * `localhost` 恰好不在前缀列表里，所以测试里的「普通用户」用例天然成立。
      */
     internal var isControl: (String) -> Boolean = { allowed(it) }
+
+    /** 当前请求是否来自 control（相册页、视频豁免等处共用） */
+    fun isControlIp(remoteAddress: String): Boolean = isControl(remoteAddress)
 
     fun Route.controlRoute() {
         log()
@@ -417,6 +421,7 @@ object Control {
             }
             step("history") { Util.migrateRename(oldName, name) }
             step("pictures") { PictureStore.renameUser(oldName, name) }
+            step("album") { AlbumStore.renameUser(oldName, name) }
             step("avatars") { AvatarStore.renameUser(oldName, name) }
             step("ai") { localserver.utils.AiHistory.renameUser(oldName, name) }
             step("prefs") { Prefs.renameUser(oldName, name) }

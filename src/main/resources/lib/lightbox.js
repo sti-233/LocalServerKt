@@ -35,7 +35,7 @@
     var BTN_RATE = 1.25;    // ＋ − 按钮每档
     var DBL_RATE = 2.5;     // 双击大图
 
-    var SAVE_URL = '/savePicture';  // 落盘到服务端 cache/picture/<用户名>/<sha256>.<ext>（按当前 IP 的用户名分目录）
+    var SAVE_URL = '/savePicture';  // 提交到相册的审核区 cache/album/review/<sha256>.<ext>（按当前 IP 的用户名登记归属）
     var CROP_MIME = 'image/png';    // 裁剪结果统一转 PNG（无损，避免二次有损压缩）
 
     var DEFAULTS = { buttons: true, scale: true };
@@ -99,7 +99,7 @@
         el.innerHTML = '<img alt="全屏查看">' +
             '<button id="lbClose" title="关闭 (Esc)">✕</button>' +
             '<button id="lbEdit" title="裁剪图片">✎</button>' +
-            '<button id="lbSave" title="保存到我的图片缓存">💾</button>' +
+            '<button id="lbSave" title="保存到相册（需审核）">💾</button>' +
             '<div class="lb-controls">' +
             '<button id="lbZoomIn" class="lb-btn" title="放大">+</button>' +
             '<span id="lbScale">100%</span>' +
@@ -285,10 +285,11 @@
         document.getElementById('lbClose').addEventListener('click', close);
 
         // ===== 保存 / 裁剪 =====
-        // 保存：把当前图片原样（原始字节，不重新编码）发给服务端，落到当前用户自己的
-        // cache/picture/<用户名>/ 下（服务端按请求 IP 推导目录，前端无法指定）。
-        // 走原始字节而不是 canvas 重编码，是为了让聊天图「保存」后命中同一份缓存
-        // （服务端按 SHA-256 命名，字节一致就不会产生副本）。
+        // 保存：把当前图片原样（原始字节，不重新编码）发给服务端，落进相册的审核区
+        // cache/album/review/（归属人由服务端按请求 IP 推导，前端无法指定）——
+        // control 在相册页的「审核」标签里通过后才进自己的相册。
+        // 走原始字节而不是 canvas 重编码，是为了让同一张图命中同一份内容哈希，
+        // 不会因为重编码产生副本；已经在相册里的图会回 approved=true，不必重审。
         // 裁剪：先在遮罩上框选区域，再按原图像素裁出来（canvas），结果转 PNG 后走同一个端点。
         var saveBtn = document.getElementById('lbSave');
         var editBtn = document.getElementById('lbEdit');
@@ -311,7 +312,7 @@
         function resetSaveState() {
             if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
             saveBusy = false;
-            setSaveState(ICON_SAVE, '保存到我的图片缓存');
+            setSaveState(ICON_SAVE, '保存到相册（需审核）');
         }
 
         function blobToDataUrl(url) {
@@ -379,8 +380,12 @@
             saveBusy = true;
             setSaveState(ICON_BUSY, '正在保存…');
             currentDataUrl().then(postPicture).then(function (obj) {
-                setSaveState(ICON_OK, '已保存到 ' + obj.dir + '/' + obj.name);
-                saveTimer = setTimeout(resetSaveState, 1500);
+                // 进了审核区就说清楚"还没进相册"，否则用户会去相册里找一张看不到的图
+                var where = obj.approved
+                    ? '已保存到 ' + obj.dir + '/' + obj.name
+                    : '已提交审核：' + obj.dir + '/' + obj.name + '（通过后进相册）';
+                setSaveState(ICON_OK, where);
+                saveTimer = setTimeout(resetSaveState, obj.approved ? 1500 : 3000);
             }).catch(function (err) {
                 setSaveState(ICON_FAIL, '保存失败：' + (err && err.message ? err.message : err));
                 saveTimer = setTimeout(resetSaveState, 2500);
@@ -578,8 +583,8 @@
             cropApplyBtn.textContent = '保存中…';
             postPicture(dataUrl).then(function (obj) {
                 cropApplyBtn.textContent = '已保存 ' + sw + '×' + sh;
-                setSaveState(ICON_OK, '裁剪结果已保存到 ' + obj.dir + '/' + obj.name);
-                saveTimer = setTimeout(resetSaveState, 1500);
+                setSaveState(ICON_OK, (obj.approved ? '裁剪结果已保存到 ' : '裁剪结果已提交审核：') + obj.dir + '/' + obj.name);
+                saveTimer = setTimeout(resetSaveState, obj.approved ? 1500 : 3000);
                 setTimeout(exitCrop, 600);
             }).catch(function (err) {
                 cropApplyBtn.textContent = '保存失败';

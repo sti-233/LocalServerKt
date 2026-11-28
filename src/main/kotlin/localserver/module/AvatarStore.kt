@@ -82,7 +82,11 @@ object AvatarStore {
     @Synchronized
     fun set(user: String, name: String): String? {
         if (!isAllowedName(name)) return null
-        if (!File(PictureStore.userDir(user), name).isFile) return null
+        // 只收自己的图：表情包目录或自己的相册目录。两处都试是因为相册与表情包可以互相搬运，
+        // `/migrateAlbum` 把表情包整批搬进相册后，头像面板里能选到的图就只有相册那份了。
+        val inStickers = File(PictureStore.userDir(user), name).isFile
+        val inAlbum = File(File(AlbumStore.ROOT, AlbumStore.dirNameOf(user)), name).isFile
+        if (!inStickers && !inAlbum) return null
         dir()
         val body = buildJsonObject {
             put("user", JsonPrimitive(user))

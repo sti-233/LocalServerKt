@@ -59,54 +59,22 @@
             });
             // 图片缩略图双击全屏查看：统一交给 /resources/lib/lightbox.js
             // （与 B 站各页共用同一实现；缩放/平移/手势/关闭、以及设置页的控件显隐都在那边）
-            // 聊天图本身已在服务端缓存里，但保存按钮仍然开放：点 💾 会把它复制一份到
-            // cache/picture/<当前用户名>/，这样它才会出现在自己「从缓存中选取」的列表里；
+            // 聊天图本身已在服务端缓存里，但保存按钮仍然开放：点 💾 会把它提交到相册的
+            // 审核区 cache/album/review/，control 通过后进自己的相册（相册页可再「移到表情包」）；
             // 裁剪不开放（聊天图直接改内容容易误伤存档）。
             Lightbox.mount({ dblclick: 'img.img-message', save: true, edit: false });
-            // 图片发送：点 🖼️ 打开选择面板（本地选取 / 从自己的 cache/picture/<用户名>/ 里挑），两个 tab
+            // 图片发送：点 🖼️ 打开图片选择面板（只从自己的表情包 cache/picture/<用户名>/ 里挑）。
+            // 本地文件上传已下线：新图走「相册上传 → control 审核通过 → 相册页『移到表情包』」。
             document.getElementById('imgBtn').addEventListener('click', function () { openPickPanel('send'); });
             document.getElementById('avatarBtn').addEventListener('click', function () { openPickPanel('avatar'); });
             document.getElementById('pickClose').addEventListener('click', closePickPanel);
             document.getElementById('pickMask').addEventListener('click', closePickPanel);
-            document.getElementById('pickTabLocal').addEventListener('click', function () { switchPickTab('local'); });
-            document.getElementById('pickTabCache').addEventListener('click', function () { switchPickTab('cache'); });
             // 点中缩略图后的三个动作：查看（走共用查看器）/ 删除（只删自己目录）/ 发送（发引用）
             document.getElementById('pickView').addEventListener('click', viewPicked);
             document.getElementById('pickDelete').addEventListener('click', deletePicked);
             document.getElementById('pickSend').addEventListener('click', sendPicked);
             document.getElementById('pickSetAvatar').addEventListener('click', setPickedAvatar);
             document.getElementById('pickResetAvatar').addEventListener('click', resetAvatar);
-            // 本地选取：面板上的大按钮转去点隐藏的 file input
-            document.getElementById('pickLocalBtn').addEventListener('click', function () {
-                document.getElementById('imgInput').click();
-            });
-            document.getElementById('imgInput').addEventListener('change', function (e) {
-                const file = e.target.files[0];
-                e.target.value = '';
-                if (!file) return;
-                if (inOldGroupDay()) {
-                    showError('正在浏览旧日群聊记录，该日不可发送图片');
-                    return;
-                }
-                if (!file.type.startsWith('image/')) {
-                    showError('请选择图片文件');
-                    return;
-                }
-                if (file.size > 10 * 1024 * 1024) {
-                    showError('图片太大，请选择 10MB 以内的图片');
-                    return;
-                }
-                const reader = new FileReader();
-                reader.onload = async function (ev) {
-                    // 参考 talk.html 的前缀协议：ImageB64: + 完整 data URL，服务端校验后广播并存档
-                    // 上传不成功就把面板留着，用户不用重新挑文件
-                    if (await sendRaw('ImageB64:' + ev.target.result)) closePickPanel();
-                };
-                reader.onerror = function () {
-                    showError('读取图片文件失败');
-                };
-                reader.readAsDataURL(file);
-            });
 
             // Esc 关闭选择面板（只在面板打开时生效，不干扰页面上其他 Esc 行为）
             document.addEventListener('keydown', function (e) {
@@ -119,6 +87,7 @@
             // mode：'send' 发图（🖼️ 触发）/ 'avatar' 设头像（顶栏「换头像」触发）。
             // 两种用途共用同一个面板：缩略图网格、查看、删除全都一样，
             // 差别只在底部操作条最后那个按钮是「发送」还是「设为头像」。
+            // 只有一个数据源（自己的表情包），所以没有 tab 了。
             function openPickPanel(mode) {
                 const asAvatar = mode === 'avatar';
                 // 发图时要挡旧日归档（那天不能发消息）；换头像是全局设置，与当前会话无关
@@ -129,14 +98,8 @@
                 document.getElementById('pickPanel').setAttribute('data-mode', asAvatar ? 'avatar' : 'send');
                 document.getElementById('pickMask').classList.add('show');
                 document.getElementById('pickPanel').classList.add('show');
-                // 默认落在缓存 tab：发图时多是已经存过的图；换头像也**只能**选缓存里的图
-                // （设头像走的是"引用已有文件"，不接受重新上传 base64）
-                if (asAvatar) {
-                    document.getElementById('pickTabLocal').style.display = 'none';
-                } else {
-                    document.getElementById('pickTabLocal').style.display = '';
-                }
-                switchPickTab('cache');
+                // 每次打开都重拉：刚在相册页「移到表情包」的图要能立刻选到
+                loadPickCache();
                 if (asAvatar) updatePickSetAvatarLabel();
             }
 
@@ -149,17 +112,6 @@
 
             function pickMode() {
                 return document.getElementById('pickPanel').getAttribute('data-mode') || 'send';
-            }
-
-            function switchPickTab(tab) {
-                document.getElementById('pickTabLocal').classList.toggle('active', tab === 'local');
-                document.getElementById('pickTabCache').classList.toggle('active', tab === 'cache');
-                document.getElementById('pickBodyLocal').classList.toggle('hidden', tab !== 'local');
-                document.getElementById('pickBodyCache').classList.toggle('hidden', tab !== 'cache');
-                // 操作条只服务于缓存里的图，切到本地选取时收起
-                if (tab !== 'cache') selectPick(null);
-                // 每次切到缓存都重拉：刚保存的图要能立刻出现在列表里
-                if (tab === 'cache') loadPickCache();
             }
 
             // 当前选中的缓存图片（{name, ref} 或 null）。点缩略图只是选中并浮出「查看/删除/发送」，
@@ -203,7 +155,7 @@
             // 发送当前选中的图：服务端已有这份文件，只发引用，不走 base64 重传
             async function sendPicked() {
                 if (!pickSel) return;
-                // 面板开着的时候可能切到了旧日群聊，这里再挡一次（与本地选取一致）
+                // 面板开着的时候可能切到了旧日群聊，这里再挡一次
                 if (inOldGroupDay()) {
                     showError('正在浏览旧日群聊记录，该日不可发送图片');
                     return;
@@ -336,10 +288,10 @@
                 }
             }
 
-            // 拉自己的图片列表渲染成缩略图网格（服务端只返回本 IP 用户名目录下的图；
+            // 拉自己的表情包列表渲染成缩略图网格（服务端只返回本 IP 用户名目录下的图；
             // 缩略图字节优先走 IndexedDB 的 imgBlobs，没有才回源）
             //
-            // 列表本身也缓存一份到 kv:pictures：面板每次都重拉是为了"刚存的图立刻出现"，
+            // 列表本身也缓存一份到 kv:pictures：面板每次都重拉是为了"刚移进来的图立刻出现"，
             // 但网络慢的时候没必要先给一片空白 —— 先用上次的列表画出来，再用服务端的覆盖。
             async function loadPickCache() {
                 const hint = document.getElementById('pickHint');
@@ -387,7 +339,7 @@
                 if (!items.length) {
                     count.textContent = '';
                     hint.style.display = 'block';
-                    hint.textContent = '你还没有保存过图片（全屏查看时点 💾 即可存到这里）';
+                    hint.textContent = '表情包还是空的。到相册页（顶栏「🖼 相册」）上传图片，审核通过后点「移到表情包」';
                     return;
                 }
                 hint.style.display = 'none';
@@ -3095,7 +3047,7 @@
             cursor: zoom-in;
         }
 
-        /* ===== 图片选择面板（点 🖼️ 弹出：本地选取 / 缓存里挑） =====
+        /* ===== 图片选择面板（点 🖼️ 弹出：只列自己的表情包） =====
            浮在输入栏上方，靠 .inputbar 的 position:relative 定位；
            样式全部用 theme.css 变量，日间/夜间自动跟随 */
         .pick-mask {
@@ -3129,21 +3081,11 @@
             padding: 8px 10px;
             border-bottom: 1px solid var(--border);
         }
-        .pick-tabs { display: flex; }
-        .pick-tabs button {
-            padding: 6px 12px;
-            margin-right: 6px;          /* 不用 flex gap（Chrome<84 不支持） */
-            border: 1px solid var(--border);
-            border-radius: 8px;
-            background: var(--fill);
-            color: var(--text);
+        /* 面板标题（原来这里是两个 tab，本地选取下线后只剩一个数据源） */
+        .pick-title {
             font-size: 13px;
-            cursor: pointer;
-        }
-        .pick-tabs button.active {
-            background: var(--accent-soft);
-            border-color: var(--accent);
-            color: var(--accent);
+            font-weight: 600;
+            color: var(--text);
         }
         .pick-count {
             margin-left: auto;          /* 靠右 */
@@ -3171,22 +3113,7 @@
             overflow-y: auto;
             padding: 10px;
         }
-        .pick-body.hidden { display: none; }
-        /* 本地选取 tab：一整块虚线区，点哪儿都触发文件选择 */
-        .pick-panel .pick-local {
-            display: block;
-            width: 100%;
-            padding: 26px 12px;
-            border: 2px dashed var(--border);
-            border-radius: 10px;
-            background: var(--fill);
-            color: var(--muted);
-            font-size: 14px;
-            text-align: center;
-            cursor: pointer;
-        }
-        .pick-panel .pick-local:hover { border-color: var(--accent); color: var(--accent); }
-        /* 缓存 tab：缩略图网格（用 grid gap，Chrome 57+ 支持） */
+        /* 表情包 tab：缩略图网格（用 grid gap，Chrome 57+ 支持） */
         .pick-grid {
             display: grid;
             grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
@@ -3324,6 +3251,7 @@
                 <span class="avatar-btn-text">换头像</span>
             </button>
             <span id="meName" class="me"></span>
+            <a href="/album" title="相册（上传/审核/表情包）">🖼 相册</a>
             <a href="/userList">查看用户列表</a>
             <a class="nav-setting" href="/setting" title="设置">⚙ 设置</a>
         </div>
@@ -3369,33 +3297,26 @@
                 <div id="mentionPop" class="mention-pop"></div>
                 <input type="text" id="user" placeholder="私聊对象，留空发到群里；填日期(yyyy-MM-dd)浏览该日群聊">
                 <textarea id="content" rows="1" placeholder="输入消息，Enter 换行，Ctrl+Enter 发送"></textarea>
-                <button id="imgBtn" class="ghost" title="发送图片（本地选取或从缓存中选择）">🖼️</button>
-                <input type="file" id="imgInput" accept="image/*" style="display:none">
+                <button id="imgBtn" class="ghost" title="发送图片（从自己的表情包里选）">🖼️</button>
                 <button id="sendBtn">发送</button>
                 <button id="refreshBtn" class="ghost">刷新</button>
 
                 <!-- 图片选择面板：🖼️ 触发（发图）或顶栏「换头像」触发（设头像），
                      浮在输入栏上方（绝对定位，不占 flex 流）。
                      两种用途共用同一个面板，靠 .pick-panel 上的 data-mode 区分：
-                     mode=send 显示「发送」，mode=avatar 显示「设为头像 / 恢复默认」。 -->
+                     mode=send 显示「发送」，mode=avatar 显示「设为头像 / 恢复默认」。
+                     只有一个数据源（自己的表情包 cache/picture/<用户名>/），没有 tab；
+                     本地文件上传已下线 —— 新图走相册上传 + 审核 + 「移到表情包」。 -->
                 <div id="pickMask" class="pick-mask"></div>
                 <div id="pickPanel" class="pick-panel" data-mode="send">
                     <div class="pick-head">
-                        <div class="pick-tabs">
-                            <button type="button" id="pickTabCache" class="active">缓存图片</button>
-                            <button type="button" id="pickTabLocal">本地选取</button>
-                        </div>
+                        <span class="pick-title">表情包</span>
                         <span id="pickCount" class="pick-count"></span>
                         <button type="button" id="pickClose" class="pick-close" title="关闭">✕</button>
                     </div>
                     <div id="pickBodyCache" class="pick-body">
                         <div id="pickGrid" class="pick-grid"></div>
                         <div id="pickHint" class="pick-hint" style="display:none"></div>
-                    </div>
-                    <div id="pickBodyLocal" class="pick-body hidden">
-                        <button type="button" id="pickLocalBtn" class="pick-local">
-                            点击选择本地图片（≤10MB）
-                        </button>
                     </div>
                     <!-- 点中缩略图后浮出的操作条：查看 / 删除 / 发送（头像模式下最后一个换成为头像） -->
                     <div id="pickActions" class="pick-actions">

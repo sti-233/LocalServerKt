@@ -71,17 +71,28 @@ object PictureStore {
     fun userDir(user: String): File =
         File(DIR, user).apply { if (!exists()) mkdirs() }
 
+    /** 全部用户的图片目录（不含根），迁移与改名用 */
+    fun userDirs(): List<File> = File(DIR).listFiles { f -> f.isDirectory }?.toList().orEmpty()
+
     /**
      * 按文件名找图片，找不到返回 null。
      *
      * 顺序：`cache/picture/<用户名>/` 各子目录 → `cache/picture/` 根（旧版不区分用户时存的）
+     * → `cache/album/<用户名>/` 各子目录 → `cache/album/review/`
      * → `cache/` 根（更早的布局）。文件名是内容哈希，同一份内容落在哪个目录都一样，
-     * 所以老存档里的 `ImageRef` 不会因为改成按用户分目录而裂图。
+     * 所以老存档里的 `ImageRef` 不会因为改成按用户分目录、或因为图片被搬进相册而裂图
+     * —— `/migrateAlbum` 把表情包整批搬进相册后，聊天里已经发出去的那些图仍然显示。
      */
     fun find(name: String): File? {
         val root = File(DIR)
         File(root, name).takeIf { it.isFile }?.let { return it }
         root.listFiles()?.forEach { sub ->
+            if (sub.isDirectory) File(sub, name).takeIf { it.isFile }?.let { return it }
+        }
+        // 相册（已审核 + 待审）：图片被搬去相册后，旧引用还得能取到
+        val album = File(AlbumStore.ROOT)
+        File(album, name).takeIf { it.isFile }?.let { return it }
+        album.listFiles()?.forEach { sub ->
             if (sub.isDirectory) File(sub, name).takeIf { it.isFile }?.let { return it }
         }
         return File("cache", name).takeIf { it.isFile }
@@ -141,16 +152,22 @@ object PictureStore {
      * 把某个文件名在**所有**目录里的副本全部删掉，返回删掉的文件数（封禁时调用）。
      *
      * 必须扫全部位置：同一份内容可能被多个人各自存进自己的目录，也可能还躺在
-     * `cache/picture/` 根或更早的 `cache/` 根里（见 [find] 的三处兜底）。
+     * `cache/picture/` 根、相册（已审核与待审）、或更早的 `cache/` 根里（见 [find]）。
      * 只删发起举报的那个人目录里的那份，别人再从自己的图片库里发一次就复活了。
      */
     fun deleteEverywhere(name: String): Int {
         if (!IMAGE_NAME.matches(name)) return 0
         var removed = 0
-        val root = File(DIR)
+        val candidates = mutableListOf<File>()
         // 根 + 每个用户子目录
-        val candidates = mutableListOf(File(root, name))
+        val root = File(DIR)
+        candidates.add(File(root, name))
         root.listFiles()?.forEach { sub -> if (sub.isDirectory) candidates.add(File(sub, name)) }
+        // 相册根 + 每个用户目录 + 审核区
+        val album = File(AlbumStore.ROOT)
+        candidates.add(File(album, name))
+        candidates.add(File(album, AlbumStore.REVIEW + "/" + name))
+        album.listFiles()?.forEach { sub -> if (sub.isDirectory) candidates.add(File(sub, name)) }
         candidates.add(File("cache", name))
         for (f in candidates) {
             try {
@@ -158,6 +175,12 @@ object PictureStore {
             } catch (e: Exception) {
                 Logger.error("deleteEverywhere failed on ${f.path}: ${e.message}")
             }
+        }
+        // 审核区的归属表里也把这条抹掉，别留一个永远审不了的幽灵条目
+        try {
+            AlbumStore.forget(name)
+        } catch (e: Exception) {
+            Logger.error("deleteEverywhere forgot album entry $name: ${e.message}")
         }
         return removed
     }

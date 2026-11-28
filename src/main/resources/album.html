@@ -1,0 +1,916 @@
+﻿<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Album</title>
+    <link rel="stylesheet" href="/resources/lib/theme.css">
+    <script src="/resources/lib/theme.js"></script>
+    <script src="/resources/lib/server-guard.js"></script>
+    <link rel="stylesheet" href="/resources/lib/lightbox.css">
+    <script src="/resources/lib/lightbox.js"></script>
+    <style>
+        * { box-sizing: border-box; }
+        html, body { height: 100%; }
+        body {
+            margin: 0;
+            font-family: "Segoe UI", system-ui, -apple-system, "Microsoft YaHei", sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+        }
+
+        .topbar {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            min-height: 56px;
+            padding: 10px 18px;
+            background: var(--card);
+            border-bottom: 1px solid var(--border);
+        }
+        .topbar.topbar > * + * { margin-left: 12px; }
+        .topbar h1 { margin: 0; font-size: 18px; }
+        .topbar .spacer { margin-left: auto; }
+        .topbar a {
+            color: var(--muted);
+            font-size: 13px;
+            text-decoration: none;
+            padding: 6px 10px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--card);
+            white-space: nowrap;
+        }
+        .topbar a:hover { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+
+        /* 标签页：我的相册 / 审核 / 全部用户（后两个只对 control 显示） */
+        .tabs { display: flex; padding: 0 18px; background: var(--card); border-bottom: 1px solid var(--border); }
+        .tabs > * + * { margin-left: 6px; }
+        .tab {
+            padding: 10px 16px;
+            border: none;
+            border-bottom: 2px solid transparent;
+            background: none;
+            color: var(--muted);
+            font-size: 13.5px;
+            cursor: pointer;
+            font-family: inherit;
+        }
+        .tab:hover { color: var(--text); }
+        .tab.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+        .tab .badge {
+            display: inline-block;
+            min-width: 18px;
+            margin-left: 5px;
+            padding: 1px 5px;
+            border-radius: 999px;
+            background: var(--danger);
+            color: var(--on-danger);
+            font-size: 11px;
+            font-weight: 600;
+            text-align: center;
+        }
+
+        .toolbar {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            padding: 10px 18px;
+            background: var(--bg);
+        }
+        .toolbar > * { margin: 4px 8px 4px 0; }
+        .toolbar .grow { margin-left: auto; }
+
+        .btn {
+            padding: 7px 14px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--card);
+            color: var(--text);
+            font-size: 13px;
+            cursor: pointer;
+            font-family: inherit;
+        }
+        .btn:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+        .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+        .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); color: var(--on-accent); }
+        .btn.danger { color: var(--danger); border-color: var(--danger-border); background: var(--danger-soft); }
+        .btn.danger:hover { background: var(--danger); color: var(--on-danger); border-color: var(--danger); }
+        .btn:disabled { opacity: .45; cursor: not-allowed; }
+        .btn:disabled:hover { border-color: var(--border); color: var(--text); background: var(--card); }
+        .btn.sm { padding: 4px 10px; font-size: 12px; }
+
+        select {
+            padding: 6px 10px;
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            background: var(--card);
+            color: var(--text);
+            font-size: 13px;
+            font-family: inherit;
+            outline: none;
+        }
+
+        .wrap { flex: 1; overflow-y: auto; padding: 0 18px 90px; }
+        .hint { padding: 18px 0; color: var(--muted); font-size: 13px; line-height: 1.7; }
+
+        /* 缩略图网格：用 flex + 负 margin，不用 grid gap（Chrome < 84） */
+        .grid { display: flex; flex-wrap: wrap; margin: -6px; }
+        .cell {
+            position: relative;
+            width: 132px;
+            height: 132px;
+            margin: 6px;
+            border: 2px solid var(--border);
+            border-radius: 10px;
+            overflow: hidden;
+            background: var(--fill);
+            cursor: pointer;
+        }
+        .cell:hover { border-color: var(--accent); }
+        .cell.sel { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft-strong); }
+        .cell img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+            cursor: zoom-in;
+        }
+        /* 审核中的图打个角标 + 压暗一点，让"还没进相册"一眼可见 */
+        .cell.pending { border-style: dashed; }
+        .cell.pending img { opacity: .72; }
+        .cell .flag {
+            position: absolute;
+            left: 4px;
+            top: 4px;
+            padding: 2px 6px;
+            border-radius: 6px;
+            background: var(--danger);
+            color: var(--on-danger);
+            font-size: 11px;
+            line-height: 1.4;
+        }
+        .cell .owner {
+            position: absolute;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            padding: 3px 6px;
+            background: rgba(0, 0, 0, .55);
+            color: #fff;
+            font-size: 11.5px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        /* 底部操作条：选中一张后浮出，按当前标签决定有哪些按钮 */
+        .actions {
+            position: fixed;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            z-index: 20;
+            display: none;
+            align-items: center;
+            flex-wrap: wrap;
+            padding: 10px 18px;
+            background: var(--card);
+            border-top: 1px solid var(--border);
+            box-shadow: 0 -2px 12px rgba(23, 33, 64, .08);
+        }
+        .actions.show { display: flex; }
+        .actions > * { margin: 4px 8px 4px 0; }
+        .actions .name {
+            font-size: 12px;
+            color: var(--muted);
+            max-width: 34vw;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+
+        /* 分页 */
+        .pager { display: flex; align-items: center; }
+        .pager > * + * { margin-left: 8px; }
+        .pager .info { font-size: 13px; color: var(--muted); }
+
+        /* 提示条：上传/审核的结果都在这里说一句，避免"点完没反应" */
+        .toast {
+            position: fixed;
+            left: 50%;
+            bottom: 90px;
+            transform: translateX(-50%);
+            z-index: 60;
+            max-width: 86vw;
+            padding: 10px 18px;
+            border-radius: 10px;
+            background: rgba(0, 0, 0, .82);
+            color: #fff;
+            font-size: 13px;
+            line-height: 1.5;
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity .2s;
+        }
+        .toast.show { opacity: 1; }
+        .toast.err { background: rgba(200, 40, 40, .9); }
+
+        .progress {
+            position: fixed;
+            left: 0;
+            top: 0;
+            height: 3px;
+            width: 0;
+            z-index: 80;
+            background: var(--accent);
+            transition: width .2s;
+        }
+
+        /* 「从表情包收录」的弹层：不用 <dialog>（Chrome 80 支持不全），手搓遮罩 */
+        .modal-mask {
+            position: fixed;
+            top: 0;
+            right: 0;
+            bottom: 0;
+            left: 0;
+            z-index: 50;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            background: rgba(0, 0, 0, .55);
+        }
+        .modal-mask.show { display: flex; }
+        .modal {
+            width: min(720px, 92vw);
+            max-height: 86vh;
+            display: flex;
+            flex-direction: column;
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            box-shadow: 0 12px 40px rgba(0, 0, 0, .3);
+            overflow: hidden;
+        }
+        .modal-head {
+            display: flex;
+            align-items: center;
+            flex-wrap: wrap;
+            padding: 12px 16px;
+            border-bottom: 1px solid var(--border);
+        }
+        .modal-head > * + * { margin-left: 10px; }
+        .modal-head .hint { margin: 0; padding: 0; font-size: 12px; color: var(--muted); }
+        .modal-head .modal-x {
+            margin-left: auto;
+            border: none;
+            background: none;
+            color: var(--muted);
+            font-size: 16px;
+            cursor: pointer;
+            padding: 4px 8px;
+        }
+        .modal-head .modal-x:hover { color: var(--danger); }
+        .modal-body { flex: 1; overflow-y: auto; padding: 12px; }
+    </style>
+</head>
+<body>
+<div class="progress" id="progress"></div>
+
+<header class="topbar">
+    <h1>相册</h1>
+    <span class="spacer"></span>
+    <a href="/chat" title="聊天">💬 聊天</a>
+    <a href="/setting" title="设置">⚙ 设置</a>
+</header>
+
+<div class="tabs">
+    <button class="tab active" id="tabMine" data-tab="mine">我的相册</button>
+    <button class="tab" id="tabReview" data-tab="review" style="display:none">审核<span class="badge" id="reviewBadge" style="display:none">0</span></button>
+    <button class="tab" id="tabAll" data-tab="all" style="display:none">全部用户</button>
+</div>
+
+<div class="toolbar">
+    <button class="btn primary" id="uploadBtn">上传图片</button>
+    <input type="file" id="fileInput" accept="image/*" multiple style="display:none">
+    <button class="btn" id="fromStickerBtn" title="把自己表情包里的图收进相册（要审核）">从表情包收录</button>
+    <button class="btn" id="refreshBtn">刷新</button>
+    <button class="btn sm" id="sizeBtn" title="每页张数">24 张/页</button>
+    <div class="grow"></div>
+    <div class="pager">
+        <button class="btn sm" id="prevBtn">上一页</button>
+        <span class="info" id="pageInfo"></span>
+        <button class="btn sm" id="nextBtn">下一页</button>
+    </div>
+</div>
+
+<div class="wrap">
+    <div class="hint" id="hint">加载中…</div>
+    <div class="grid" id="grid"></div>
+</div>
+
+<div class="actions" id="actions">
+    <span class="name" id="selName"></span>
+    <button class="btn sm" id="actView">查看</button>
+    <button class="btn sm" id="actSticker">移到表情包</button>
+    <button class="btn sm" id="actCancel">撤回审核</button>
+    <button class="btn sm danger" id="actDelete">删除</button>
+    <button class="btn sm primary" id="actApprove">通过</button>
+    <button class="btn sm" id="actReject">驳回</button>
+    <button class="btn sm danger" id="actBan">拉黑</button>
+    <button class="btn sm" id="actSave">保存到我的相册</button>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+    // 相册页：三个视角共用一套网格与操作条
+    //   mine   —— 自己的相册 + 自己提交的待审图（所有人）；
+    //   review —— 全站待审队列（control）；
+    //   all    —— 所有用户的已审相册，可按用户过滤（control）。
+    // 服务端在 /album/all、/album/review、approve/reject/ban 上再做一次 control 校验，
+    // 这里显示/隐藏标签只是提示，不是权限。
+    (function () {
+        'use strict';
+
+        var state = {
+            tab: 'mine',
+            page: 1,
+            size: 24,
+            total: 0,
+            pages: 1,
+            items: [],
+            owners: {},   // name -> [users]，仅审核标签有
+            sources: {},  // name -> source（upload / save / sticker）
+            sel: null,
+            control: false,
+            me: '',
+            filterUser: '',
+            busy: false
+        };
+
+        var grid = document.getElementById('grid');
+        var hint = document.getElementById('hint');
+        var actions = document.getElementById('actions');
+        var toastEl = document.getElementById('toast');
+        var toastTimer = null;
+        var progressEl = document.getElementById('progress');
+
+        var SIZES = [12, 24, 48, 60];
+
+        // 有一种客户端把 HTTP 走本机的反向代理、WS 走直连：于是 HTTP 请求到了服务端，
+        // 源地址被代理改写成了服务器自己的地址，只有 WS 握手时才看得到它的真实地址。
+        // 所以这里先连一次 /album/ws，服务端把「它在 WS 上看到的地址」连同一个随机令牌
+        // 回给我，之后所有相册请求带 ?ct=<令牌>，服务端据此认出我是谁（见 Album.claimIp）。
+        var claim = '';
+
+        /** 把 ?ct= 挂到地址后面（图片地址也要挂：自己的相册图按身份鉴权） */
+        function withClaim(url) {
+            if (!claim) return url;
+            return url + (url.indexOf('?') >= 0 ? '&' : '?') + 'ct=' + encodeURIComponent(claim);
+        }
+
+        /**
+         * 连一次 WS 换令牌，回 {token, ip, serverIp, proxied}。
+         * 连不上就静静地退回去（按源地址推导），页面照常能用，只是反代客户端认不出自己。
+         */
+        function askClaim() {
+            return new Promise(function (resolve) {
+                if (!window.WebSocket) return resolve(null);
+                // host 跟着当前页面走（用域名/反代进来才对得上），与 chat.html 同拼法
+                var url = 'ws://' + location.host + '/album/ws';
+                var ws;
+                var done = false;
+                function finish(value) {
+                    if (done) return;
+                    done = true;
+                    try { ws.close(); } catch (e) { /* 已经关了 */ }
+                    resolve(value);
+                }
+                try {
+                    ws = new WebSocket(url);
+                } catch (e) {
+                    return resolve(null);
+                }
+                // 3 秒没回就当没有这回事：老行为（按源地址推导）照常可用
+                var timer = setTimeout(function () { finish(null); }, 3000);
+                ws.onmessage = function (ev) {
+                    clearTimeout(timer);
+                    var o = null;
+                    try { o = JSON.parse(ev.data); } catch (e) { o = null; }
+                    if (o && o.type === 'hello' && o.token) {
+                        claim = o.token;
+                        finish(o);
+                    } else {
+                        finish(null);
+                    }
+                };
+                ws.onerror = function () { clearTimeout(timer); finish(null); };
+                ws.onclose = function () { clearTimeout(timer); finish(null); };
+            });
+        }
+
+        function toast(msg, isErr) {
+            toastEl.textContent = msg;
+            toastEl.className = 'toast show' + (isErr ? ' err' : '');
+            if (toastTimer) clearTimeout(toastTimer);
+            toastTimer = setTimeout(function () {
+                toastEl.className = 'toast';
+            }, isErr ? 4200 : 2600);
+        }
+
+        function setProgress(pct) {
+            if (pct <= 0) {
+                progressEl.style.width = '0';
+                return;
+            }
+            progressEl.style.width = Math.min(100, pct) + '%';
+            if (pct >= 100) setTimeout(function () { progressEl.style.width = '0'; }, 250);
+        }
+
+        // 统一 fetch：把非 JSON（通常是 auth 挑战的跳转页）翻成一句人能看懂的话
+        function api(url, opts) {
+            return fetch(withClaim(url), opts || {}).then(function (r) {
+                return r.text().then(function (t) {
+                    var obj = null;
+                    try { obj = JSON.parse(t); } catch (e) { obj = null; }
+                    if (!obj) {
+                        throw new Error(r.ok ? '服务端返回了非 JSON 内容（可能被 SSO 拦下了）' : ('HTTP ' + r.status));
+                    }
+                    if (!r.ok || obj.ok === false) {
+                        throw new Error(obj.error || ('HTTP ' + r.status));
+                    }
+                    return obj;
+                });
+            });
+        }
+
+        function postJson(url, body) {
+            return api(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body || {})
+            });
+        }
+
+        // ===== 加载 =====
+        function endpoint() {
+            var q = '/album/list';
+            if (state.tab === 'review') q = '/album/review';
+            if (state.tab === 'all') {
+                q = '/album/all?page=' + state.page + '&size=' + state.size;
+                if (state.filterUser) q += '&user=' + encodeURIComponent(state.filterUser);
+                return q;
+            }
+            return q + '?page=' + state.page + '&size=' + state.size;
+        }
+
+        function load() {
+            var url = endpoint();
+            setProgress(20);
+            return api(url).then(function (data) {
+                setProgress(100);
+                state.items = data.items || [];
+                state.total = data.total || 0;
+                state.pages = data.pages || 1;
+                state.page = data.page || 1;
+                state.owners = data.owners || {};
+                state.sources = data.sources || {};
+                paint();
+                if (state.tab === 'review') refreshBadge(data.total || 0);
+                if (state.tab === 'all' && data.users) paintUsers(data.users);
+            }).catch(function (err) {
+                setProgress(0);
+                hint.style.display = 'block';
+                hint.textContent = '加载失败：' + err.message;
+                grid.textContent = '';
+            });
+        }
+
+        function refreshBadge(n) {
+            var b = document.getElementById('reviewBadge');
+            if (n > 0) {
+                b.textContent = String(n);
+                b.style.display = '';
+            } else {
+                b.style.display = 'none';
+            }
+        }
+
+        // 全部用户标签的用户过滤器：用 select 而不是输入框，目录名是净化过的，手打容易对不上
+        function paintUsers(users) {
+            var bar = document.getElementById('userBar');
+            if (!bar) {
+                bar = document.createElement('select');
+                bar.id = 'userBar';
+                bar.title = '按用户过滤';
+                bar.addEventListener('change', function () {
+                    state.filterUser = bar.value;
+                    state.page = 1;
+                    load();
+                });
+                var toolbar = document.querySelector('.toolbar');
+                toolbar.insertBefore(bar, toolbar.querySelector('.grow'));
+            }
+            var keep = state.filterUser;
+            bar.textContent = '';
+            var all = document.createElement('option');
+            all.value = '';
+            all.textContent = '全部用户';
+            bar.appendChild(all);
+            users.forEach(function (u) {
+                var o = document.createElement('option');
+                o.value = u.user;
+                o.textContent = u.user + '（' + u.count + (u.pending ? '，待审 ' + u.pending : '') + '）';
+                bar.appendChild(o);
+            });
+            bar.value = keep || '';
+        }
+
+        function paint() {
+            document.getElementById('pageInfo').textContent = state.page + ' / ' + state.pages;
+            document.getElementById('prevBtn').disabled = state.page <= 1;
+            document.getElementById('nextBtn').disabled = state.page >= state.pages;
+            document.getElementById('sizeBtn').textContent = state.size + ' 张/页';
+            grid.textContent = '';
+            select(null);
+
+            if (!state.items.length) {
+                hint.style.display = 'block';
+                hint.textContent = emptyText();
+                return;
+            }
+            hint.style.display = 'none';
+            state.items.forEach(function (it) {
+                grid.appendChild(cellOf(it));
+            });
+        }
+
+        function emptyText() {
+            if (state.tab === 'review') return '没有待审核的图片。用户上传或点 💾 保存的图都会先出现在这里。';
+            if (state.tab === 'all') return '还没有任何用户上传过相册图片。';
+            return '相册还是空的。点上方「上传图片」选几张，或到聊天/视频页全屏看图时点 💾 保存 —— 都要等审核通过后才进相册。';
+        }
+
+        function cellOf(it) {
+            var cell = document.createElement('div');
+            cell.className = 'cell' + (it.pending ? ' pending' : '');
+            cell.setAttribute('data-name', it.name);
+
+            var img = document.createElement('img');
+            img.alt = it.name;
+            img.loading = 'lazy';
+            img.decoding = 'async';
+            img.src = withClaim(it.ref);
+            img.title = it.name;
+            // 单击：选中并浮出操作条（与聊天页的图片面板一致，多一步确认更稳）；
+            // 双击放大交给下面的 cell.ondblclick —— 不用 Lightbox.mount 的 dblclick 选择器，
+            // 那会挂到 document 上并顺手 stopPropagation 掉父级卡片的点击。
+            cell.addEventListener('click', function () { select(it); });
+            // 双击放大：Lightbox.mount 需要在脚本里先挂一次（挂载后才创建遮罩），
+            // 但这里用 open() 手动调用，不挂 dblclick 选择器 —— 那个选择器挂在 document 上，
+            // 会连带把单击也 stopPropagation 掉，操作条就浮不出来了。
+            cell.addEventListener('dblclick', function (e) {
+                e.stopPropagation();
+                if (window.Lightbox) Lightbox.open(withClaim(it.ref));
+            });
+            cell.appendChild(img);
+
+            if (it.pending) {
+                var flag = document.createElement('span');
+                flag.className = 'flag';
+                flag.textContent = '审核中';
+                cell.appendChild(flag);
+            }
+            // 审核/全部标签要看清是谁的图；自己的相册里不必重复显示自己的名字
+            if (state.tab !== 'mine') {
+                var owner = document.createElement('span');
+                owner.className = 'owner';
+                var tags = it.pending ? (state.owners[it.name] || []) : [it.user];
+                var src = state.sources[it.name];
+                owner.textContent = (tags.join('、') || it.user) + (src ? ' · ' + sourceText(src) : '');
+                owner.title = owner.textContent;
+                cell.appendChild(owner);
+            }
+
+            return cell;
+        }
+
+        function sourceText(src) {
+            if (src === 'save') return '查看器保存';
+            if (src === 'sticker') return '来自表情包';
+            return '上传';
+        }
+
+        // ===== 选中与操作条 =====
+        function select(it) {
+            state.sel = it;
+            var cells = grid.querySelectorAll('.cell');
+            for (var i = 0; i < cells.length; i++) {
+                cells[i].classList.toggle('sel', !!it && cells[i].getAttribute('data-name') === it.name);
+            }
+            if (!it) {
+                actions.classList.remove('show');
+                return;
+            }
+            actions.classList.add('show');
+            var label = it.name.substring(0, 10) + '…';
+            if (it.pending && state.owners[it.name]) label += ' · 待审';
+            document.getElementById('selName').textContent = label;
+            document.getElementById('selName').title = it.name;
+
+            var mine = state.tab === 'mine';
+            var review = state.tab === 'review';
+            var ctl = state.control;
+
+            // 自己的图：查看 / 移到表情包 / 删除；待审的还能撤回
+            show('actView', true);
+            show('actSticker', mine && !it.pending);
+            show('actCancel', mine && it.pending);
+            show('actDelete', mine && !it.pending);
+            // 审核标签：通过 / 驳回 / 拉黑 / 保存到我的相册
+            show('actApprove', review && ctl);
+            show('actReject', review && ctl);
+            show('actBan', review && ctl);
+            show('actSave', review && ctl);
+            // 全部用户标签：删除（该用户那份）与拉黑
+            if (state.tab === 'all') {
+                show('actDelete', ctl);
+                show('actBan', ctl);
+            }
+        }
+
+        function show(id, on) {
+            var b = document.getElementById(id);
+            b.style.display = on ? '' : 'none';
+        }
+
+        function requireSel() {
+            if (!state.sel) { toast('先点一张图', true); return false; }
+            return true;
+        }
+
+        // ===== 动作 =====
+        document.getElementById('actView').addEventListener('click', function () {
+            if (requireSel() && window.Lightbox) Lightbox.open(state.sel.ref);
+        });
+
+        document.getElementById('actSticker').addEventListener('click', function () {
+            if (!requireSel()) return;
+            var it = state.sel;
+            postJson('/album/toSticker', { name: it.name }).then(function () {
+                toast('已放进表情包，聊天面板的「缓存图片」里可以选到它');
+            }).catch(function (err) { toast('移到表情包失败：' + err.message, true); });
+        });
+
+        document.getElementById('actCancel').addEventListener('click', function () {
+            if (!requireSel()) return;
+            var it = state.sel;
+            postJson('/album/cancel', { name: it.name }).then(function () {
+                toast('已撤回，不再等待审核');
+                load();
+            }).catch(function (err) { toast('撤回失败：' + err.message, true); });
+        });
+
+        document.getElementById('actDelete').addEventListener('click', function () {
+            if (!requireSel()) return;
+            var it = state.sel;
+            var who = state.tab === 'mine' ? '' : (it.user + ' 的');
+            if (!confirm('从' + who + '相册中删除这张图？\n（其他用户手里的同名副本不受影响）')) return;
+            var url = state.tab === 'mine' ? '/album/delete' : '/album/adminDelete';
+            var body = state.tab === 'mine' ? { name: it.name } : { name: it.name, user: it.user };
+            postJson(url, body).then(function () {
+                toast('已删除');
+                load();
+            }).catch(function (err) { toast('删除失败：' + err.message, true); });
+        });
+
+        document.getElementById('actApprove').addEventListener('click', function () {
+            if (!requireSel()) return;
+            var it = state.sel;
+            postJson('/album/approve', { name: it.name }).then(function (r) {
+                var who = (r.users || []).join('、');
+                toast('已通过' + (who ? '，进 ' + who + ' 的相册' : ''));
+                load();
+            }).catch(function (err) { toast('通过失败：' + err.message, true); });
+        });
+
+        document.getElementById('actReject').addEventListener('click', function () {
+            if (!requireSel()) return;
+            var it = state.sel;
+            if (!confirm('驳回会删掉这张待审图片，所有提交它的人都拿不到。继续？')) return;
+            postJson('/album/reject', { name: it.name }).then(function () {
+                toast('已驳回并删除');
+                load();
+            }).catch(function (err) { toast('驳回失败：' + err.message, true); });
+        });
+
+        document.getElementById('actBan').addEventListener('click', function () {
+            if (!requireSel()) return;
+            var it = state.sel;
+            if (!confirm('拉黑这张图？\n会影响所有用户：相册、审核区、表情包里的全部副本都会被删除，\n并且之后谁都无法再保存/发送同一张图。')) return;
+            postJson('/album/ban', { name: it.name }).then(function (r) {
+                toast('已拉黑，删除 ' + r.files + ' 个文件');
+                load();
+            }).catch(function (err) { toast('拉黑失败：' + err.message, true); });
+        });
+
+        document.getElementById('actSave').addEventListener('click', function () {
+            if (!requireSel()) return;
+            var it = state.sel;
+            var owner = it.pending ? 'review' : it.user;
+            postJson('/album/save', { name: it.name, user: owner }).then(function () {
+                toast('已保存到我的相册');
+            }).catch(function (err) { toast('保存失败：' + err.message, true); });
+        });
+
+        // ===== 上传 =====
+        document.getElementById('uploadBtn').addEventListener('click', function () {
+            if (state.busy) return;
+            document.getElementById('fileInput').click();
+        });
+
+        document.getElementById('fileInput').addEventListener('change', function (e) {
+            var files = Array.prototype.slice.call(e.target.files || []);
+            e.target.value = '';
+            if (!files.length) return;
+            uploadAll(files);
+        });
+
+        function uploadAll(files) {
+            state.busy = true;
+            document.getElementById('uploadBtn').disabled = true;
+            var done = 0, failed = 0, approved = 0;
+            var i = 0;
+
+            function next() {
+                if (i >= files.length) {
+                    state.busy = false;
+                    document.getElementById('uploadBtn').disabled = false;
+                    setProgress(0);
+                    var msg = '上传完成：' + (done - approved) + ' 张提交审核';
+                    if (approved) msg += '，' + approved + ' 张已在相册里';
+                    if (failed) msg += '，' + failed + ' 张失败';
+                    toast(msg, failed > 0);
+                    if (done) load();
+                    return;
+                }
+                var f = files[i++];
+                setProgress(5 + 90 * (i / files.length));
+                readAsDataUrl(f).then(function (dataUrl) {
+                    return postJson('/album/upload', { data: dataUrl });
+                }).then(function (r) {
+                    done++;
+                    if (r.approved) approved++;
+                }).catch(function (err) {
+                    failed++;
+                    toast('「' + f.name + '」上传失败：' + err.message, true);
+                }).then(next);
+            }
+            next();
+        }
+
+        function readAsDataUrl(file) {
+            return new Promise(function (resolve, reject) {
+                if (!/^image\//.test(file.type)) { reject(new Error('不是图片文件')); return; }
+                if (file.size > 10 * 1024 * 1024) { reject(new Error('超过 10MB')); return; }
+                var fr = new FileReader();
+                fr.onload = function () { resolve(fr.result); };
+                fr.onerror = function () { reject(new Error('读取文件失败')); };
+                fr.readAsDataURL(file);
+            });
+        }
+
+        // 从表情包收录：列出自己 cache/picture/<我>/ 里的图，勾选后提交审核。
+        // 用 /pictures 的现成列表（它只回自己目录下的），点一张就提交一张 ——
+        // 多选面板对这个低频操作不划算，而且每张都要单独等审核，逐张确认反而清楚。
+        document.getElementById('fromStickerBtn').addEventListener('click', function () {
+            if (state.busy) return;
+            state.busy = true;
+            api('/pictures?limit=200').then(function (data) {
+                state.busy = false;
+                var items = data.items || [];
+                if (!items.length) {
+                    toast('表情包是空的。聊天页点 🖼️ 或用查看器的 💾 先收几张进来', true);
+                    return;
+                }
+                openStickerPicker(items);
+            }).catch(function (err) {
+                state.busy = false;
+                toast('读取表情包失败：' + err.message, true);
+            });
+        });
+
+        function openStickerPicker(items) {
+            var mask = document.createElement('div');
+            mask.className = 'modal-mask show';
+            var box = document.createElement('div');
+            box.className = 'modal';
+            box.innerHTML = '<div class="modal-head"><b>从表情包收录</b>' +
+                '<span class="hint">点一张即提交审核；收录是复制，表情包里那份保留</span>' +
+                '<button type="button" class="modal-x" title="关闭">✕</button></div>' +
+                '<div class="modal-body"><div class="grid" id="stickerGrid"></div></div>';
+            mask.appendChild(box);
+            document.body.appendChild(mask);
+
+            function close() { if (mask.parentNode) mask.parentNode.removeChild(mask); }
+            box.querySelector('.modal-x').addEventListener('click', close);
+            mask.addEventListener('click', function (e) { if (e.target === mask) close(); });
+
+            var grid = box.querySelector('#stickerGrid');
+            items.forEach(function (it) {
+                var cell = document.createElement('div');
+                cell.className = 'cell';
+                var img = document.createElement('img');
+                img.alt = it.name;
+                img.loading = 'lazy';
+                img.src = withClaim(it.ref);
+                img.title = it.name;
+                cell.appendChild(img);
+                cell.addEventListener('click', function () {
+                    cell.classList.add('sel');
+                    postJson('/album/fromSticker', { name: it.name }).then(function (r) {
+                        toast(r.approved ? '这张已经在相册里了' : '已提交审核，等 control 通过后进相册');
+                        close();
+                        load();
+                    }).catch(function (err) {
+                        cell.classList.remove('sel');
+                        toast('收录失败：' + err.message, true);
+                    });
+                });
+                grid.appendChild(cell);
+            });
+        }
+
+        // ===== 标签与分页 =====
+        function switchTab(tab) {
+            state.tab = tab;
+            state.page = 1;
+            state.filterUser = '';
+            var bar = document.getElementById('userBar');
+            if (bar && tab !== 'all') { bar.parentNode.removeChild(bar); }
+            var tabs = document.querySelectorAll('.tab');
+            for (var i = 0; i < tabs.length; i++) {
+                tabs[i].classList.toggle('active', tabs[i].getAttribute('data-tab') === tab);
+            }
+            load();
+        }
+
+        document.getElementById('tabMine').addEventListener('click', function () { switchTab('mine'); });
+        document.getElementById('tabReview').addEventListener('click', function () { switchTab('review'); });
+        document.getElementById('tabAll').addEventListener('click', function () { switchTab('all'); });
+
+        document.getElementById('prevBtn').addEventListener('click', function () {
+            if (state.page <= 1) return;
+            state.page--;
+            load();
+        });
+        document.getElementById('nextBtn').addEventListener('click', function () {
+            if (state.page >= state.pages) return;
+            state.page++;
+            load();
+        });
+        document.getElementById('refreshBtn').addEventListener('click', load);
+
+        document.getElementById('sizeBtn').addEventListener('click', function () {
+            var idx = SIZES.indexOf(state.size);
+            state.size = SIZES[(idx + 1) % SIZES.length];
+            state.page = 1;
+            load();
+        });
+
+        // 查看器：本页只用来放大看，保存（=提交审核）与裁剪都在聊天/视频那边做。
+        // 挂一次不带选择器的 mount，只是为了创建遮罩与 public 的 open()；
+        // 双击由每个格子的 dblclick 直接调 open，不用选择器（见 cellOf 里的说明）。
+        if (window.Lightbox) {
+            Lightbox.mount({ save: false, edit: false });
+        }
+
+        // ===== 启动 =====
+        // 先问一次「服务端看到的我」，再拉任何数据：从本机打开时这里会自动带上 ?ip=，
+        // 否则第一屏按 ip_<地址> 推导会是个空相册。
+        askClaim().then(function () {
+            return api('/album/whoami');
+        }).then(function (r) {
+            state.control = !!r.control;
+            state.me = r.me || '';
+            if (state.control) {
+                document.getElementById('tabReview').style.display = '';
+                document.getElementById('tabAll').style.display = '';
+            }
+            load();
+        }).catch(function (err) {
+            hint.style.display = 'block';
+            hint.textContent = '无法获取身份信息：' + err.message;
+        });
+
+        // 页面切回来时重拉一次：审核可能刚在别的标签页里被处理掉
+        document.addEventListener('visibilitychange', function () {
+            if (document.visibilityState === 'visible') load();
+        });
+    })();
+</script>
+</body>
+</html>

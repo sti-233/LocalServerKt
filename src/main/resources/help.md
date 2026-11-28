@@ -14,10 +14,10 @@
 | `/message` | auth | WebSocket：聊天/私聊（`sendTo` 参数），图片 `ImageB64:` 前缀，2 分钟内可撤回；带 `reply:{name,time,text}` 表示回复某条消息（服务端把引用摘要截到 200 字后随消息落盘并广播）；`{"type":"report"}` 举报图片消息（见下方「图片举报」） |
 | `/clients` | — | 当前在线 WS 客户端列表 |
 | `/wsSever` | — | 纯文本服务信息（typo 路由，沿用） |
-| `/img/{*}` | auth | 聊天图片（按文件名在 `cache/picture/<用户名>/` 各子目录 → `cache/picture/` 根 → 旧 `cache/` 根依次查找） |
-| `/pictures` | auth | 我的图片列表（**只列自己目录下的**）：`?limit=`（默认 60，上限 200）→ `{dir,user,total,items:[{name,ref,size,mtime}]}`，按修改时间倒序；聊天页「缓存图片」面板用 |
-| `/savePicture`（POST） | auth | 保存图片：JSON `{"data":"data:image/...;base64,..."}` → 去重落盘 `cache/picture/<当前 IP 的用户名>/`（全屏查看器的「保存」与「裁剪并保存」共用此端点；返回 `{ok,ref,name,dir,user,existed}`） |
-| `/deletePicture`（POST） | auth | 删除我的图片：JSON `{"name":"<sha256>.<ext>"}` → 只删 `cache/picture/<当前 IP 的用户名>/` 里的那一份（同一内容别人也存过则互不影响）；名字不合法 400、文件不存在 404；返回 `{ok,name,user}`，删失败时带 `error`。聊天页「缓存图片」面板的「删除」用 |
+| `/img/{*}` | auth | 聊天图片（按文件名在 `cache/picture/<用户名>/` 各子目录 → `cache/picture/` 根 → `cache/album/<用户名>/` 与 `cache/album/review/` → 旧 `cache/` 根依次查找；图片被搬进相册后老消息不裂图） |
+| `/pictures` | auth | 我的**表情包**列表（**只列自己 `cache/picture/<用户名>/` 下的**）：`?limit=`（默认 60，上限 200）→ `{dir,user,total,items:[{name,ref,size,mtime}]}`，按修改时间倒序；聊天页图片面板与相册页的「从表情包收录」都用它。相册页会带 `?ct=<WS 令牌>`（见 `/album/ws`），走本机反代进来的客户端只有这样才看得见自己的表情包；聊天页不带就按源地址推导。表情包**只能从相册移入**（`/album/toSticker`）—— 聊天页的「本地选取」已下线，新图走相册上传 + 审核 |
+| `/savePicture`（POST） | auth | 保存图片：JSON `{"data":"data:image/...;base64,..."}` → 落 `cache/album/review/`（**审核区**，按内容哈希去重，归属人取当前 IP 的用户名）；已在本人相册里的图直接回 `approved:true` 不重审，被拉黑的回 403。全屏查看器的「保存」与「裁剪并保存」共用此端点，返回 `{ok,ref,name,dir,user,existed,approved,pending}` |
+| `/deletePicture`（POST） | auth | 删除我的**表情包**：JSON `{"name":"<sha256>.<ext>"}` → 只删 `cache/picture/<当前 IP 的用户名>/` 里的那一份（同一内容别人也存过则互不影响）；名字不合法 400、文件不存在 404；返回 `{ok,name,user}`，删失败时带 `error`。聊天页「缓存图片」面板的「删除」用 |
 | `/members` | auth | `{me, names}`：`names` 是全部已登记用户名（排序去重），供聊天页 @ 补全与 `@名字` 高亮。**只回名字不回 IP** |
 | `/avatars` | auth | `{me, items}`：`me` 是当前 IP 的用户名，`items` 是全站「用户名 → 图片地址」表，供聊天页按 `msg.name` 配头像 |
 | `/setAvatar`（POST） | auth | JSON `{"name":"<sha256>.<ext>"}`：把图库里的某张图设为头像（**只存引用不复制字节**）；名字不合法 400，图不在自己目录里 404；**GIF 不受支持**，`.gif` 一律 400 并在错误信息里点明原因（名字合法、图也在库里，只是头像位太小，动图看不清还白解码）；返回 `{ok,user,ref}` |
@@ -25,6 +25,40 @@
 | `/migrateImages` | control | 聊天记录图片消息迁移（`ImageB64:` → `ImageRef:`） |
 | `/migratePictures` | control | 图片目录迁移（旧 `cache/<sha256>.<ext>` → `cache/picture/`） |
 | `/mute` | auth | 我自己的禁言状态 `{muted, until, reason, left}`；`left` 是服务端算好的剩余时长文案，客户端时钟不准也不影响 |
+
+## Album（相册）
+
+| 端点 | 鉴权 | 用法 |
+|---|---|---|
+| `/album` | auth | 跳转 `album.html` 相册页（顶栏「🖼 相册」入口） |
+| `/album/list?page=&size=` | auth | 我的相册 + 我提交的待审图：`{page,size,total,pages,dir,items:[{user,name,ref,size,mtime,pending}]}` |
+| `/album/upload`（POST） | auth | JSON `{"data":"data:image/...;base64,..."}` → 提交审核（≤10MB，mime 白名单同上）；返回 `{ok,name,ref,dir,existed,approved,pending,message}` |
+| `/album/delete`（POST） | auth | JSON `{"name"}` → 删自己相册里那一份（待审图走 `/album/cancel`） |
+| `/album/cancel`（POST） | auth | JSON `{"name"}` → 撤回自己提交的待审图；同一张图别人也提交过时只把自己从归属名单里去掉 |
+| `/album/toSticker`（POST） | auth | JSON `{"name"}` → 相册图**复制**进表情包 `cache/picture/<我>/`（相册那份保留） |
+| `/album/fromSticker`（POST） | auth | JSON `{"name"}` → 表情包图**复制**进审核区等审核（表情包那份保留） |
+| `/album/img/{user}/{name}` | auth | 相册图：自己的目录 + control 可看全部；审核区用伪用户名 `review`，只有提交者与 control 能看。带一年 `immutable` |
+| `/album/whoami` | auth | `{control, me}`：页面据此显示「审核 / 全部用户」标签。**挂 auth 不挂 control** —— 这是页面启动的第一个请求，普通用户也要能拿到（挂 control 会让非白名单 IP 撞上 basic-auth 弹窗） |
+| `/album/ws`（WS） | auth | 连上即回一帧 `{type:"hello", token, ip, serverIp}` 然后等对端关闭。**给走本机反向代理的客户端用**：这类客户端 HTTP 走代理、WS 走直连，HTTP 请求的源地址被改写成服务器自己的地址，只有在 WS 握手时才看得到它的真实地址。页面把 `token` 记下来，之后所有相册请求带 `?ct=<token>`（连同 `<img src>`），服务端按令牌里记录的地址认定身份。令牌 2 小时过期，且**由服务端在握手时写入**、不接受客户端自报，所以伪造不了别人的地址。连不上就退回按源地址推导，页面照常可用。不走 `/message` 是避免在聊天里挂出一个假的在线人 |
+| `/album/all?page=&size=&user=` | control | 全站已审相册（分页，`user` 按目录名过滤）＋ `users:[{user,count,pending}]` |
+| `/album/review?page=&size=` | control | 全站待审队列 ＋ `owners:{name:[user]}`（谁提交的）与 `sources`（upload/save/sticker） |
+| `/album/approve`（POST） | control | JSON `{"name"}` → 通过：复制进**每个提交者**的相册并从审核区删除 |
+| `/album/reject`（POST） | control | JSON `{"name"}` → 驳回：删掉审核区那份 |
+| `/album/ban`（POST） | control | JSON `{"name"}` → 拉黑：进举报黑名单 + 删掉相册/审核区/表情包里的全部副本（之后谁都不能再存/发） |
+| `/album/save`（POST） | control | JSON `{"name","user"}` → 把别人的（或待审的）图复制进自己的相册 |
+| `/album/adminDelete`（POST） | control | JSON `{"name","user"}` → 删指定用户相册里的那一份 |
+| `/migrateAlbum` | control | 一次性迁移：`cache/picture/<用户名>/*` 全部搬进 `cache/album/<用户名>/`（幂等，返回 `{scanned,moved,deduped,failed}`） |
+
+### 相册与表情包的分工
+
+- `cache/album/<用户名>/` = **已审核**的相册；`cache/album/review/` = 所有人共用的**待审区**，
+  `review/index.json` 记着每张图是谁提交的。图片文件名一律是内容哈希，同一张图只存一份磁盘副本。
+- `cache/picture/<用户名>/` = **聊天表情包**（聊天页 🖼️ 面板里能选、能发、能设头像）。
+- 上传、以及全屏查看器的 💾、裁剪并保存，**都先进 review**；control 在相册页「审核」标签里
+  通过 / 驳回 / 拉黑 / 保存到自己的相册。普通用户只能看到并操作自己的那一份。
+- 两处可互相搬运，都是**复制**、都不删源：相册 →「移到表情包」进 `cache/picture`；
+  表情包 →「从表情包收录」再走一遍审核。想彻底把表情包并进相册，跑一次 `/migrateAlbum`。
+- 改名（`/resetName`）会连带迁移相册目录与审核区归属表。
 
 ### 禁言
 
@@ -52,10 +86,12 @@ control 用户可以临时禁言某人（`/control` 面板的「禁言」卡片�
 - 计数：**6 个不同用户**，或 **1 个 control 用户**（`Control.allowed()` 的 IP 前缀白名单，与 `/canControl`、
   视频限速豁免同一份）。同一人重复举报只算一票。未达标时只回举报者本人 `{"type":"reported"}`（不广播，
   谁举报了谁是隐私）。
-- 达标后：删掉 `cache/picture/` 目录下**所有**副本（同一张图可能被多人各存一份，也可能在旧布局里）→
+- 达标后：删掉**所有位置**的副本（`cache/picture/`、`cache/album/<用户名>/`、`cache/album/review/`、
+  旧 `cache/` 根 —— 同一张图可能被多人各存一份、也可能已经被搬进相册）→
   把引用它的消息从**全部**存档里抹掉（同一张图在不同会话里发过几次就撤几条）→ 向相关会话广播 `del`
   → 把 `<sha256>.<ext>` 记进 `cache/report/votes.json` 的 `banned` 名单。
-- 封禁后：`/img/<name>` 一律 404；`/savePicture` 403；`/pictures` 不列出；直播间里再发这张图（`ImageB64:`
+- 封禁后：`/img/<name>` 与 `/album/img/*` 一律 404；`/savePicture`、`/album/upload`、`/album/fromSticker`
+  都 403；`/pictures`、`/album/list`、`/album/review` 不列出；聊天里再发这张图（`ImageB64:`
   重传或 `ImageRef:` 引用）都被拒。**名单跨重启保留**，否则票数每天归零、被撤的图第二天就回来了。
 - 已知限制：`/img` 响应带一年 `immutable`，举报前已经看过的客户端仍会从自己的 HTTP 缓存里画出这张图，
   服务端收不回。真正让它消失的是被撤回的那条消息（页面不再有节点去请求它）；前端在收到图片的 `del`
