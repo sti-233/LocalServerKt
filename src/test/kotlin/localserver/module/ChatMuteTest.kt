@@ -2,6 +2,7 @@ package localserver.module
 
 import localserver.module.Chat.chatRoute
 import localserver.module.Control.controlRoute
+import localserver.store.MuteStore
 import localserver.types.Message
 import localserver.types.User
 import localserver.utils.Util

@@ -1,5 +1,6 @@
 package localserver.module
 
+import localserver.utils.AiHistory
 import localserver.utils.Logger
 import localserver.utils.Util
 

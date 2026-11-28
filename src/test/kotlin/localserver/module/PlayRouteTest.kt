@@ -1,5 +1,8 @@
 package localserver.module
 
+import localserver.game.PlayUno
+import localserver.game.Room
+import localserver.game.Seat
 import localserver.module.Play.playRoute
 import localserver.types.User
 import localserver.utils.Util
@@ -213,9 +216,9 @@ class PlayRouteTest {
 
     @Test
     fun `a non host cannot add an AI seat`() = withApp { client ->
-        val room = Play.Room("AI01", Play.UNO)
-        room.seats["h"] = Play.Seat("h").also { it.name = "房主"; it.online = true }
-        room.seats["g"] = Play.Seat("g").also { it.name = "客人"; it.online = true }
+        val room = Room("AI01", Play.UNO)
+        room.seats["h"] = Seat("h").also { it.name = "房主"; it.online = true }
+        room.seats["g"] = Seat("g").also { it.name = "客人"; it.online = true }
         room.hostSeat = "h"
         Play.rooms["AI01"] = room
 
@@ -291,9 +294,9 @@ class PlayRouteTest {
 
     @Test
     fun `a non host cannot change uno settings`() = withApp { client ->
-        val room = Play.Room("UNO1", Play.UNO)
-        room.seats["h"] = Play.Seat("h").also { it.name = "房主"; it.online = true }
-        room.seats["g"] = Play.Seat("g").also { it.name = "客人"; it.online = true }
+        val room = Room("UNO1", Play.UNO)
+        room.seats["h"] = Seat("h").also { it.name = "房主"; it.online = true }
+        room.seats["g"] = Seat("g").also { it.name = "客人"; it.online = true }
         room.hostSeat = "h"
         Play.rooms["UNO1"] = room
 
@@ -314,12 +317,12 @@ class PlayRouteTest {
 
     @Test
     fun `lobby lists uno rooms under their own filter`() = withApp { client ->
-        val uno = Play.Room("U001", Play.UNO)
-        uno.seats["s1"] = Play.Seat("s1").also { it.name = "x" }
+        val uno = Room("U001", Play.UNO)
+        uno.seats["s1"] = Seat("s1").also { it.name = "x" }
         Play.rooms["U001"] = uno
 
-        val uc = Play.Room("U002", Play.UNDERCOVER)
-        uc.seats["s1"] = Play.Seat("s1").also { it.name = "y" }
+        val uc = Room("U002", Play.UNDERCOVER)
+        uc.seats["s1"] = Seat("s1").also { it.name = "y" }
         Play.rooms["U002"] = uc
 
         client.webSocket("/play/ws") {
@@ -348,7 +351,7 @@ class PlayRouteTest {
         // 所以这里显式把它们摆回在线（这条用例验的不是在线校验）。
         val room = Play.rooms[roomId]!!
         room.seats[seat]!!.online = true
-        room.seats["sX"] = Play.Seat("sX").also { it.name = "乙"; it.online = true }
+        room.seats["sX"] = Seat("sX").also { it.name = "乙"; it.online = true }
         val started = room.engine.start(room)
         assertEquals(null, started, "两人即可开局")
         assertEquals("playing", room.engine.phase)
@@ -461,12 +464,12 @@ class PlayRouteTest {
 
     @Test
     fun `lobby lists rooms filtered by game`() = withApp { client ->
-        val uc = Play.Room("AAAA", Play.UNDERCOVER)
-        uc.seats["s1"] = Play.Seat("s1").also { it.name = "x" }
+        val uc = Room("AAAA", Play.UNDERCOVER)
+        uc.seats["s1"] = Seat("s1").also { it.name = "x" }
         Play.rooms["AAAA"] = uc
 
-        val ww = Play.Room("BBBB", Play.WEREWOLF)
-        ww.seats["s1"] = Play.Seat("s1").also { it.name = "y" }
+        val ww = Room("BBBB", Play.WEREWOLF)
+        ww.seats["s1"] = Seat("s1").also { it.name = "y" }
         Play.rooms["BBBB"] = ww
 
         client.webSocket("/play/ws") {
@@ -483,9 +486,9 @@ class PlayRouteTest {
 
     @Test
     fun `lobby reports player count and phase`() = withApp { client ->
-        val room = Play.Room("CCCC", Play.UNDERCOVER)
+        val room = Room("CCCC", Play.UNDERCOVER)
         repeat(3) { i ->
-            room.seats["s$i"] = Play.Seat("s$i").also { it.name = "p$i" }
+            room.seats["s$i"] = Seat("s$i").also { it.name = "p$i" }
         }
         Play.rooms["CCCC"] = room
 
@@ -528,8 +531,8 @@ class PlayRouteTest {
 
         // 补两个座位，凑够开局人数
         val room = Play.rooms[roomId]!!
-        room.seats["sX"] = Play.Seat("sX").also { it.name = "乙" }
-        room.seats["sY"] = Play.Seat("sY").also { it.name = "丙" }
+        room.seats["sX"] = Seat("sX").also { it.name = "乙" }
+        room.seats["sY"] = Seat("sY").also { it.name = "丙" }
 
         client.webSocket("/play/ws") {
             sendJson(frame("resume", "room" to roomId, "seat" to hostSeat))
@@ -581,8 +584,8 @@ class PlayRouteTest {
 
     @Test
     fun `non wolf cannot post to the wolves channel`() = withApp { client ->
-        val room = Play.Room("DDDD", Play.WEREWOLF)
-        room.seats["s1"] = Play.Seat("s1").also { it.name = "甲"; it.online = true }
+        val room = Room("DDDD", Play.WEREWOLF)
+        room.seats["s1"] = Seat("s1").also { it.name = "甲"; it.online = true }
         room.hostSeat = "s1"
         Play.rooms["DDDD"] = room
 
@@ -603,9 +606,9 @@ class PlayRouteTest {
 
     @Test
     fun `an eliminated player cannot chat`() = withApp { client ->
-        val room = Play.Room("GGGG", Play.UNDERCOVER)
-        room.seats["s1"] = Play.Seat("s1").also { it.name = "甲"; it.online = true }
-        room.seats["s2"] = Play.Seat("s2").also { it.name = "乙"; it.online = true }
+        val room = Room("GGGG", Play.UNDERCOVER)
+        room.seats["s1"] = Seat("s1").also { it.name = "甲"; it.online = true }
+        room.seats["s2"] = Seat("s2").also { it.name = "乙"; it.online = true }
         room.hostSeat = "s1"
         // 直接摆一个「局中、s2 已出局」的场面：不真跑一局，只验发言闸门
         room.engine.phase = "playing"
@@ -632,8 +635,8 @@ class PlayRouteTest {
 
     @Test
     fun `resume with a stale seat reports an error`() = withApp { client ->
-        val room = Play.Room("EEEE", Play.UNDERCOVER)
-        room.seats["real"] = Play.Seat("real").also { it.name = "甲" }
+        val room = Room("EEEE", Play.UNDERCOVER)
+        room.seats["real"] = Seat("real").also { it.name = "甲" }
         Play.rooms["EEEE"] = room
 
         client.webSocket("/play/ws") {
@@ -746,9 +749,9 @@ class PlayRouteTest {
 
     @Test
     fun `only the host can disband`() = withApp { client ->
-        val room = Play.Room("FFFF", Play.UNDERCOVER)
-        room.seats["h"] = Play.Seat("h").also { it.name = "玩家1"; it.online = true }
-        room.seats["g"] = Play.Seat("g").also { it.name = "玩家2"; it.online = true }
+        val room = Room("FFFF", Play.UNDERCOVER)
+        room.seats["h"] = Seat("h").also { it.name = "玩家1"; it.online = true }
+        room.seats["g"] = Seat("g").also { it.name = "玩家2"; it.online = true }
         room.hostSeat = "h"
         Play.rooms["FFFF"] = room
 
@@ -775,7 +778,7 @@ class PlayRouteTest {
             readUntil("state")
         }
         // 塞一个掉线的座位：开局要求全员在线，留着他就永远开不了局
-        Play.rooms[roomId]!!.seats["gone"] = Play.Seat("gone").also {
+        Play.rooms[roomId]!!.seats["gone"] = Seat("gone").also {
             it.name = "掉线的人"
             it.owner = "user:gone"
             it.online = false
@@ -810,7 +813,7 @@ class PlayRouteTest {
             readUntil("state")
 
             // 在线的玩家不能被踢：让人家自己走，房主随手一点就赶人太危险
-            Play.rooms[roomId]!!.seats["on"] = Play.Seat("on").also {
+            Play.rooms[roomId]!!.seats["on"] = Seat("on").also {
                 it.name = "在线的人"
                 it.owner = "user:on"
                 it.online = true

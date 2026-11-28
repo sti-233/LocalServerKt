@@ -1,11 +1,18 @@
 package localserver.module
 
 import localserver.serverIp
+import localserver.store.AlbumStore
+import localserver.store.AvatarStore
+import localserver.store.MuteStore
+import localserver.store.PictureStore
+import localserver.store.ReportStore
 import localserver.types.User
+import localserver.utils.ControlIp
 import localserver.utils.Logger
 import localserver.utils.Time
 import localserver.utils.Timetable
 import localserver.utils.Util
+import localserver.utils.VideoGate
 
 import io.ktor.server.auth.*
 import io.ktor.server.routing.*
@@ -22,12 +29,10 @@ object Control {
      */
     var state: Boolean = true
 
-    // control realm 的 IP 白名单，/canControl 与 Authentication 共用，避免前缀列表两份
-    fun allowed(remoteAddress: String) =
-        remoteAddress.startsWith("192.168.20.1") ||
-        remoteAddress.startsWith("192.168.100") ||
-        remoteAddress.startsWith("192.168.3.") ||
-        remoteAddress.startsWith("127.0.0.1")
+    // control realm 的 IP 白名单，/canControl 与 Authentication 共用，避免前缀列表两份。
+    // 真正的列表在 utils/ControlIp.kt —— utils/ 里的 VideoGate、StreamThrottle 也要用它，
+    // 而 utils -> module 是禁止的反向依赖。
+    fun allowed(remoteAddress: String) = ControlIp.allowed(remoteAddress)
 
     /**
      * 页面/接口里判「这个请求方是不是 control」的统一入口（[allowed] 的转发）。

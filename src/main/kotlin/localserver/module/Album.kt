@@ -1,5 +1,8 @@
 package localserver.module
 
+import localserver.store.AlbumStore
+import localserver.store.PictureStore
+import localserver.store.ReportStore
 import localserver.utils.LocalIp
 import localserver.utils.Logger
 

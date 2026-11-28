@@ -1,4 +1,4 @@
-﻿package localserver.module
+package localserver.module
 
 import kotlin.test.Test
 import kotlin.test.assertEquals

@@ -1,6 +1,8 @@
 package localserver.module
 
 import localserver.module.Chat.chatRoute
+import localserver.store.AvatarStore
+import localserver.store.PictureStore
 import localserver.types.User
 import localserver.utils.Util
 

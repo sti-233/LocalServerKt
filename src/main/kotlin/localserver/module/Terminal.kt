@@ -1,7 +1,7 @@
 package localserver.module
 
+import localserver.module.defaultDir
 import localserver.utils.Logger
-import localserver.utils.defaultDir
 
 import io.ktor.server.auth.*
 import io.ktor.server.routing.*

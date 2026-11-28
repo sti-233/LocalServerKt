@@ -16,6 +16,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import localserver.utils.VideoGate
 
 /**
  * Play（小游戏）跟随视频模块同一份开关。

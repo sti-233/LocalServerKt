@@ -1,5 +1,9 @@
 package localserver.module
 
+import localserver.game.PlayUno
+import localserver.game.Room
+import localserver.game.Seat
+import localserver.game.UnoCard
 import localserver.module.Play.playRoute
 
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
@@ -298,11 +302,11 @@ class PlayUnoConfigTest {
      * 真的存在旧连接时才发出（见 `Play.bind`），所以这里既不会收到多余的 err 帧，
      * 又满足了 `engine.start` 的「开局要求全员在线」。
      */
-    private fun unoRoom(roomId: String): Play.Room {
-        val room = Play.Room(roomId, Play.UNO)
+    private fun unoRoom(roomId: String): Room {
+        val room = Room(roomId, Play.UNO)
         room.title = "牌桌"
-        room.seats[HOST] = Play.Seat(HOST).also { it.name = "房主"; it.online = true }
-        room.seats[GUEST] = Play.Seat(GUEST).also { it.name = "客人"; it.online = true }
+        room.seats[HOST] = Seat(HOST).also { it.name = "房主"; it.online = true }
+        room.seats[GUEST] = Seat(GUEST).also { it.name = "客人"; it.online = true }
         room.hostSeat = HOST
         room.engine.voteSettleDelayMs = 0
         Play.rooms[roomId] = room
@@ -341,11 +345,11 @@ class PlayUnoConfigTest {
 
     // ===== 辅助：引擎路径 =====
 
-    private fun newRoom(vararg names: String): Play.Room {
-        val room = Play.Room("TEST", Play.UNO)
+    private fun newRoom(vararg names: String): Room {
+        val room = Room("TEST", Play.UNO)
         names.forEachIndexed { i, n ->
             val id = "s$i"
-            room.seats[id] = Play.Seat(id).also {
+            room.seats[id] = Seat(id).also {
                 it.name = n
                 it.online = true
             }
@@ -361,7 +365,7 @@ class PlayUnoConfigTest {
      * 首翻是万能牌时 `awaitingColor` 为真，**任何**出牌都会被 AWAITING_COLOR 挡住；
      * 首翻是随机的，把断言建立在「恰好不翻出万能」上太脆，所以这里显式兜住。
      */
-    private fun startedGame(vararg names: String): Play.Room {
+    private fun startedGame(vararg names: String): Room {
         val room = newRoom(*names)
         assertNull(room.engine.start(room), "开局不该失败")
         val e = engine(room)
@@ -374,20 +378,20 @@ class PlayUnoConfigTest {
         return room
     }
 
-    private fun engine(room: Play.Room) = room.engine as PlayUno
+    private fun engine(room: Room) = room.engine as PlayUno
 
     private fun card(id: Int, color: String, kind: String, num: Int = -1) =
         UnoCard(id, color, kind, num)
 
     private fun act(
-        room: Play.Room,
+        room: Room,
         seat: String,
         action: String,
         data: JsonObject = JsonObject(emptyMap())
     ): List<String> = engine(room).action(room, seat, action, data)
         .also { lines -> lines.forEach { room.addLog(it) } }
 
-    private fun play(room: Play.Room, seat: String, cardId: Int, color: String? = null): List<String> {
+    private fun play(room: Room, seat: String, cardId: Int, color: String? = null): List<String> {
         val data = buildJsonObject {
             put("cardId", JsonPrimitive(cardId))
             if (color != null) put("color", JsonPrimitive(color))
@@ -395,14 +399,14 @@ class PlayUnoConfigTest {
         return act(room, seat, "play", data)
     }
 
-    private fun stateOf(room: Play.Room, seat: String): JsonObject =
+    private fun stateOf(room: Room, seat: String): JsonObject =
         engine(room).gameState(room, seat)
 
     private fun JsonObject.int(key: String): Int = this[key]!!.jsonPrimitive.int
 
     private fun JsonObject.bool(key: String): Boolean = this[key]!!.jsonPrimitive.boolean
 
-    private fun logLines(room: Play.Room): List<String> =
+    private fun logLines(room: Room): List<String> =
         room.log.mapNotNull { it["text"]?.jsonPrimitive?.contentOrNull }
 
     /**
@@ -416,7 +420,7 @@ class PlayUnoConfigTest {
      * 被罚者的座位**从 `awaitingChallenger()` 取**，不硬编码：首翻是「反转」时方向变 -1，
      * 下家会变成另一侧，硬编码座位号会让用例随种子一起闪断。
      */
-    private fun rigWild4(room: Play.Room, player: String): String {
+    private fun rigWild4(room: Room, player: String): String {
         val e = engine(room)
         room.unoStacking = false
         e.setHandForTest(
@@ -443,7 +447,7 @@ class PlayUnoConfigTest {
      * 而本批任务不允许顺手改生产代码 —— 反射是等价手段，与真实心跳共用同一个 `tickOwn`。
      * 缓冲时长优先从 `OFFLINE_GRACE_MS` 反射读取，读不到才退化成 AC-44 写死的 5000ms。
      */
-    private fun forceOfflineGraceElapsed(room: Play.Room) {
+    private fun forceOfflineGraceElapsed(room: Room) {
         val field = PlayUno::class.java.getDeclaredField("allOfflineSince")
         field.isAccessible = true
         field.setLong(engine(room), System.currentTimeMillis() - offlineGraceMs - 1)

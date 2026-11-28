@@ -1,6 +1,9 @@
 package localserver.module
 
 import localserver.module.Album.albumRoute
+import localserver.store.AlbumStore
+import localserver.store.PictureStore
+import localserver.store.ReportStore
 import localserver.types.User
 import localserver.utils.Util
 

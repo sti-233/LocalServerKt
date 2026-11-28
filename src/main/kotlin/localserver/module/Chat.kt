@@ -1,5 +1,10 @@
 package localserver.module
 
+import localserver.store.AlbumStore
+import localserver.store.AvatarStore
+import localserver.store.MuteStore
+import localserver.store.PictureStore
+import localserver.store.ReportStore
 import localserver.types.Content
 import localserver.types.Message
 import localserver.types.ReplyRef

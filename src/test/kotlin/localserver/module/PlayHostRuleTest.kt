@@ -1,5 +1,7 @@
 package localserver.module
 
+import localserver.game.Room
+import localserver.game.Seat
 import localserver.module.Play.playRoute
 import localserver.types.User
 import localserver.utils.Util
@@ -105,7 +107,7 @@ class PlayHostRuleTest {
             readUntil("state")
 
             // 一个在线的真人座位：放开 AI 之后不能连活人也一起放开
-            Play.rooms[roomId]!!.seats["human"] = Play.Seat("human").also {
+            Play.rooms[roomId]!!.seats["human"] = Seat("human").also {
                 it.name = "活人"
                 it.owner = "user:human"
                 it.online = true
@@ -201,7 +203,7 @@ class PlayHostRuleTest {
             readUntil("state")
         }
         // 上一条连接已关闭（座位转离线）。补一位在线的真人，模拟"房里还有人"
-        Play.rooms[firstRoom]!!.seats["guest"] = Play.Seat("guest").also {
+        Play.rooms[firstRoom]!!.seats["guest"] = Seat("guest").also {
             it.name = "客人"
             it.owner = "user:guest"
             it.online = true
@@ -237,8 +239,8 @@ class PlayHostRuleTest {
         // 这条规则只管「建房间」：当着房主去加入别人的房间是正常行为 ——
         // 但**要问过用户**，且不能把旧房白白拆掉。旧房还在时这里应当被拦一次。
         // （真正放行的那条见下面的 confirming 用例。）
-        val other = Play.Room("G001", Play.UNO)
-        other.seats["g"] = Play.Seat("g").also {
+        val other = Room("G001", Play.UNO)
+        other.seats["g"] = Seat("g").also {
             it.name = "别人"
             it.owner = "user:other"
             it.online = true
@@ -266,8 +268,8 @@ class PlayHostRuleTest {
 
     @Test
     fun `confirming leaves the old room and joins the other one`() = withApp { client ->
-        val other = Play.Room("G002", Play.UNO)
-        other.seats["g"] = Play.Seat("g").also {
+        val other = Room("G002", Play.UNO)
+        other.seats["g"] = Seat("g").also {
             it.name = "别人"
             it.owner = "user:other"
             it.online = true
@@ -305,8 +307,8 @@ class PlayHostRuleTest {
     fun `a started target room does not cost the host his own room`() = withApp { client ->
         // 目标房已经开局 → 一定进不去。这时**不能**先把旧房拆掉，
         // 否则用户点一下「加入」就白丢一整间房。
-        val other = Play.Room("G003", Play.UNDERCOVER)
-        other.seats["g"] = Play.Seat("g").also {
+        val other = Room("G003", Play.UNDERCOVER)
+        other.seats["g"] = Seat("g").also {
             it.name = "别人"
             it.owner = "user:other"
             it.online = true

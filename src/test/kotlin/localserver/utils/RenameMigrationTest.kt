@@ -1,7 +1,7 @@
 package localserver.utils
 
-import localserver.module.PictureStore
 import localserver.module.Prefs
+import localserver.store.PictureStore
 import localserver.types.Message
 import localserver.types.User
 

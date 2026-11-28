@@ -1,5 +1,7 @@
 package localserver.module
 
+import localserver.game.Room
+import localserver.game.Seat
 import localserver.module.Play.playRoute
 import localserver.types.User
 import localserver.utils.Util
@@ -71,8 +73,8 @@ class PlayLobbyFlowTest {
 
     @Test
     fun `lobby reports the real phase so the client can skip a started room`() = withApp { client ->
-        val room = Play.Room("P001", Play.UNDERCOVER)
-        room.seats["s1"] = Play.Seat("s1").also { it.name = "甲"; it.online = true }
+        val room = Room("P001", Play.UNDERCOVER)
+        room.seats["s1"] = Seat("s1").also { it.name = "甲"; it.online = true }
         room.hostSeat = "s1"
         room.engine.phase = "playing"
         Play.rooms["P001"] = room
@@ -90,8 +92,8 @@ class PlayLobbyFlowTest {
 
     @Test
     fun `resume is refused when the seat belongs to another account`() = withApp { client ->
-        val room = Play.Room("R001", Play.UNDERCOVER)
-        room.seats["victim"] = Play.Seat("victim").also {
+        val room = Room("R001", Play.UNDERCOVER)
+        room.seats["victim"] = Seat("victim").also {
             it.name = "受害者"
             it.owner = "user:someone-else"
             it.online = false
@@ -117,8 +119,8 @@ class PlayLobbyFlowTest {
     @Test
     fun `resume takes back a seat with no owner yet`() = withApp { client ->
         // 早于账号绑定的老数据 owner 为空，不能因为这条校验就让人回不了房
-        val room = Play.Room("R002", Play.UNDERCOVER)
-        room.seats["old"] = Play.Seat("old").also { it.name = "老座位"; it.online = false }
+        val room = Room("R002", Play.UNDERCOVER)
+        room.seats["old"] = Seat("old").also { it.name = "老座位"; it.online = false }
         room.hostSeat = "old"
         Play.rooms["R002"] = room
 
@@ -135,8 +137,8 @@ class PlayLobbyFlowTest {
     fun `resume to a room nobody is in refreshes its idle clock`() = withApp { client ->
         // 全员离线很久的房间还留着（还没来得及 sweep）：回来的人不该在回来的下一拍
         // 就被 sweep 当成鬼房删掉，所以 resume 要把 updatedAt 推到当下
-        val room = Play.Room("R003", Play.UNDERCOVER)
-        room.seats["s"] = Play.Seat("s").also { it.name = "甲"; it.owner = "user:tester"; it.online = false }
+        val room = Room("R003", Play.UNDERCOVER)
+        room.seats["s"] = Seat("s").also { it.name = "甲"; it.owner = "user:tester"; it.online = false }
         room.hostSeat = "s"
         room.updatedAt = System.currentTimeMillis() - 60L * 60 * 1000
         Play.rooms["R003"] = room
@@ -156,8 +158,8 @@ class PlayLobbyFlowTest {
 
     @Test
     fun `a room whose humans all left is reclaimed by the lobby sweep`() = withApp { client ->
-        val room = Play.Room("D001", Play.UNDERCOVER)
-        room.seats["gone"] = Play.Seat("gone").also {
+        val room = Room("D001", Play.UNDERCOVER)
+        room.seats["gone"] = Seat("gone").also {
             it.name = "走了的人"
             it.owner = "user:gone"
             it.online = false          // 关掉页面后就是这个状态：座位还在、人不在
@@ -179,8 +181,8 @@ class PlayLobbyFlowTest {
 
     @Test
     fun `a room with an online player is never swept`() = withApp { client ->
-        val room = Play.Room("D002", Play.UNDERCOVER)
-        room.seats["here"] = Play.Seat("here").also { it.name = "在的人"; it.online = true }
+        val room = Room("D002", Play.UNDERCOVER)
+        room.seats["here"] = Seat("here").also { it.name = "在的人"; it.online = true }
         room.hostSeat = "here"
         room.updatedAt = System.currentTimeMillis() - 11L * 60 * 1000
         Play.rooms["D002"] = room
@@ -199,13 +201,13 @@ class PlayLobbyFlowTest {
     @Test
     fun `an ai only room is swept too because ai seats are always online`() = withApp { client ->
         // AI 座位恒 online —— 只看 online 的话，房主关掉页面后人机房永远回收不掉
-        val room = Play.Room("D003", Play.DOUDIZHU)
-        room.seats["host"] = Play.Seat("host").also {
+        val room = Room("D003", Play.DOUDIZHU)
+        room.seats["host"] = Seat("host").also {
             it.name = "房主"
             it.owner = "user:host"
             it.online = false
         }
-        room.seats["ai1"] = Play.Seat("ai1").also {
+        room.seats["ai1"] = Seat("ai1").also {
             it.name = "AI1"
             it.owner = "ai:ai1"
             it.online = true
@@ -229,8 +231,8 @@ class PlayLobbyFlowTest {
     @Test
     fun `a fresh room is kept even if nobody is online`() = withApp { client ->
         // 刚建的房间（10 分钟内）要留着，给人留刷新/重连的窗口
-        val room = Play.Room("D004", Play.UNDERCOVER)
-        room.seats["fresh"] = Play.Seat("fresh").also { it.name = "刚走"; it.online = false }
+        val room = Room("D004", Play.UNDERCOVER)
+        room.seats["fresh"] = Seat("fresh").also { it.name = "刚走"; it.online = false }
         room.hostSeat = "fresh"
         Play.rooms["D004"] = room
 

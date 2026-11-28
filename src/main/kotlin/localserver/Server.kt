@@ -7,16 +7,17 @@ import localserver.module.Control
 import localserver.module.Control.controlRoute
 import localserver.module.File.fileRoute
 import localserver.module.Music.musicRoute
+import localserver.module.Network.network
+import localserver.module.Play
 import localserver.module.Play.playRoute
 import localserver.module.Prefs.prefsRoute
 import localserver.module.Terminal.terminalRoute
 import localserver.module.Video.videoRoute
-import localserver.module.VideoGate
 import localserver.utils.BiliImg
 import localserver.utils.LocalIp
 import localserver.utils.Logger
-import localserver.utils.Network.network
 import localserver.utils.Util
+import localserver.utils.VideoGate
 
 import io.ktor.server.application.*
 import io.ktor.server.auth.*
