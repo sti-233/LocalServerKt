@@ -64,10 +64,16 @@ object Album {
             // 而 control 白名单按真实地址判才有意义（令牌本身就是服务端在 WS 握手时写入的，
             // 不接受客户端自报，所以不会因为多一个参数而放宽权限）。
             val ip = ipOf(call)
+            // 令牌认出来的地址与 HTTP 源地址不一致 ⇒ 这个客户端是走反向代理进来的：
+            // HTTP 那一侧的地址是代理自己的，只有 WS 握手露出了真实地址。
+            // 页面据此把**上传**改走 WS（见 album.html 的 shouldUploadViaWs）——
+            // 直连的客户端 HTTP/WS 看到同一个地址，没必要换通道。
+            val proxied = ip != call.request.local.remoteAddress
             call.respondText(
                 buildJsonObject {
                     put("control", JsonPrimitive(Control.isControlIp(ip)))
                     put("me", JsonPrimitive(AlbumStore.dirNameOf(me(call))))
+                    put("proxy", JsonPrimitive(proxied))
                 }.toString(),
                 contentType = ContentType.Application.Json
             )
@@ -280,6 +286,9 @@ object Album {
             val name = nameFrom(call, body) ?: return@post respondBadName(call)
             ReportStore.report(name, me(call), control = true)
             val files = PictureStore.deleteEverywhere(name)
+            // 磁盘上的副本绕过了归属表的写入路径，要显式把 pending() 的缓存打掉，
+            // 否则紧接着的 re-load 可能还看到这张已删的图（缓存 1 秒）
+            AlbumStore.invalidate()
             Logger.debug("album ban: $name files=$files")
             call.respondText(
                 buildJsonObject {
@@ -394,16 +403,35 @@ object Album {
     private fun me(call: ApplicationCall): String = PictureStore.userOf(ipOf(call))
 
     /**
-     * 页面用来「问服务端在 WS 上看到的我是谁」的连接。
+     * 页面用来「问服务端在 WS 上看到的我是谁」的连接，**同时是反代客户端的上传通道**。
      *
-     * 不走 `/message`：那条连接会进 `Chat.clients` 并广播 presence，
-     * 相册页开一次就等于在聊天里挂了一个"在线"的人，侧边栏绿点是假的。
-     * 这里连上就回一帧 `{type:"hello", token, ip, serverIp}`，页面拿完自己断开。
+     * ### 为什么上传要能走 WS
+     *
+     * 有一种客户端把 HTTP 走本机的反向代理、WS 走直连：于是 HTTP 请求到了服务端，
+     * 源地址被代理改写成了服务器自己的地址 —— 上传时按 `remoteAddress` 推导用户名，
+     * 就会把图存进"服务器"的相册里，用户自己看不到（还会和 control 的相册混在一起）。
+     * 只有**这条 WS 连接**的握手能看到它的真实地址。
+     *
+     * 早先的做法是：WS 上换一个令牌（[Claim]），HTTP 上传再带 `?ct=`。这有两个毛病：
+     * ① 令牌在 URL 里，会进日志/历史/截图；② 上传体积受代理的请求体限制，
+     * 反代常配 `client_max_body_size`，10MB 的图直接被 413 挡在门外。
+     *
+     * 所以把上传本身搬上这条 WS：帧格式
+     * `{"type":"upload","data":"data:image/png;base64,..."}`，回一帧
+     * `{type:"submitted", ok, name, approved, pending, ref, ...}`（与 HTTP 版同构，
+     * 都来自 [submitResult]），出错回 `{type:"submitted", ok:false, error}`。
+     * 身份直接取这条连接的握手地址，不经过任何客户端可填的参数。
+     *
+     * 令牌照样发（`hello` 帧）：图片缩略图、删除/审核这些**仍然走 HTTP**，
+     * 它们带 `?ct=` 就还是同一个人。
+     *
+     * 连接不主动断：页面要拿它连续传多张。客户端关掉或服务端 `timeout` 到点即结束。
      */
     private fun Route.albumWs() = authenticate("auth") {
         webSocket("/album/ws") {
             val ip = call.request.local.remoteAddress
             val serverIp = LocalIp.current()
+            val user = PictureStore.userOf(ip)
             send(Frame.Text(
                 buildJsonObject {
                     put("type", JsonPrimitive("hello"))
@@ -413,11 +441,35 @@ object Album {
                     // 也就是反代客户端唯一露出真实身份的地方
                     put("ip", JsonPrimitive(ip))
                     put("serverIp", JsonPrimitive(serverIp))
+                    put("me", JsonPrimitive(user))
                 }.toString()
             ))
-            // 页面拿完就关；这里把对端后续的帧读掉，避免连接一直挂到超时
+            // 之后：upload 帧 → 提交审核，其它帧一律忽略（保持向后兼容：
+            // 老页面连上后什么都不发，或直接关掉）
             for (frame in incoming) {
                 if (frame is Frame.Close) break
+                if (frame !is Frame.Text) continue
+                val req = runCatching { Json.parseToJsonElement(frame.readText()).jsonObject }.getOrNull()
+                    ?: continue
+                if (req["type"]?.jsonPrimitive?.contentOrNull != "upload") continue
+                val dataUrl = req["data"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                // 单帧解析失败只回一帧错误，不断连接：一次传错不该把队列里剩下的图一起废掉
+                val (status, body) = submitResult(user, AlbumStore.submit(dataUrl, user, "upload"))
+                val reply = if (status == HttpStatusCode.OK) {
+                    body
+                } else {
+                    // 非 2xx 时把 HTTP 状态也带上，页面能区分"格式不对"和"被拉黑"
+                    runCatching {
+                        Json.parseToJsonElement(body).jsonObject.let { o ->
+                            buildJsonObject {
+                                o.forEach { (k, v) -> put(k, v) }
+                                put("type", JsonPrimitive("submitted"))
+                                put("status", JsonPrimitive(status.value))
+                            }.toString()
+                        }
+                    }.getOrDefault(body)
+                }
+                send(Frame.Text(reply))
             }
         }
     }
@@ -444,8 +496,19 @@ object Album {
         contentType = ContentType.Application.Json, status = HttpStatusCode.BadRequest
     )
 
+    /**
+     * 找不到这张图。
+     *
+     * **不能给 404 加 `max-age`**：审核通过时图片地址会从 `/album/img/review/<name>`
+     * 变成 `/album/img/<我>/<name>`（目录变了，URL 也变了），但审核**驳回**或**别人先撤回**
+     * 之后重新上传的是同一个 URL。更要紧的是负缓存会盖住"刚通过审核"这件事 ——
+     * 页面在审核通过前拉过一次 review 地址、拿到 404，若这个 404 被缓存 5 分钟，
+     * 通过之后缩略图仍然是裂的，用户只能刷新整页。
+     *
+     * 改成 `no-store`：相册页的图本来就不多，一次 404 多走一趟不值得用正确性去换。
+     */
     private suspend fun respondNotFound(call: ApplicationCall) {
-        call.response.header(HttpHeaders.CacheControl, "public, max-age=300")
+        call.response.header(HttpHeaders.CacheControl, "no-store")
         call.respondText("image not found", status = HttpStatusCode.NotFound)
     }
 
@@ -465,45 +528,47 @@ object Album {
         status = if (ok) HttpStatusCode.OK else status
     )
 
-    /** 提交类端点共用的响应：已进相册 / 已进审核区 / 被拉黑 / 格式不对 */
-    private suspend fun respondSubmit(call: ApplicationCall, r: AlbumStore.Submit) {
-        when (r) {
-            is AlbumStore.Submit.Ok -> {
-                val myDir = AlbumStore.dirNameOf(me(call))
-                call.respondText(
-                    buildJsonObject {
-                        put("ok", JsonPrimitive(true))
-                        put("name", JsonPrimitive(r.name))
-                        put("existed", JsonPrimitive(r.existed))
-                        // approved=true 表示这张图早就在本人相册里，没有再进审核区
-                        put("approved", JsonPrimitive(r.approved))
-                        put("pending", JsonPrimitive(!r.approved))
-                        put("ref", JsonPrimitive(
-                            if (r.approved) "/album/img/$myDir/${r.name}"
-                            else "/album/img/${AlbumStore.REVIEW}/${r.name}"
-                        ))
-                        put("dir", JsonPrimitive(
-                            if (r.approved) AlbumStore.ROOT + "/" + myDir
-                            else AlbumStore.ROOT + "/" + AlbumStore.REVIEW
-                        ))
-                        put("message", JsonPrimitive(if (r.approved) "已在相册中" else "已提交审核"))
-                    }.toString(),
-                    contentType = ContentType.Application.Json
-                )
-            }
-            AlbumStore.Submit.Banned -> call.respondText(
-                """{"ok":false,"error":"这张图已被举报并撤下，不能再保存"}""",
-                contentType = ContentType.Application.Json, status = HttpStatusCode.Forbidden
-            )
-            AlbumStore.Submit.Missing -> call.respondText(
-                """{"ok":false,"error":"表情包里没有这张图"}""",
-                contentType = ContentType.Application.Json, status = HttpStatusCode.NotFound
-            )
-            AlbumStore.Submit.Invalid -> call.respondText(
-                """{"ok":false,"error":"无效图片：需为 data:image/(png|jpeg|webp|gif|bmp|avif);base64,，且不超过 10MB"}""",
-                contentType = ContentType.Application.Json, status = HttpStatusCode.BadRequest
-            )
+    /**
+     * 提交类端点共用的响应体构造：已进相册 / 已进审核区 / 被拉黑 / 格式不对。
+     *
+     * 返回「HTTP 状态码 to 响应 JSON」，HTTP 端点与 WS 上传（[albumWs]）共用一份，
+     * 两条通道的文案与字段**必须一致** —— 否则同一次上传，走 HTTP 和走 WS 得到的
+     * `approved`/`pending` 语义会不一样，前端要写两套判断。
+     */
+    private fun submitResult(user: String, r: AlbumStore.Submit): Pair<HttpStatusCode, String> {
+        val myDir = AlbumStore.dirNameOf(user)
+        return when (r) {
+            is AlbumStore.Submit.Ok -> HttpStatusCode.OK to buildJsonObject {
+                put("type", JsonPrimitive("submitted"))
+                put("ok", JsonPrimitive(true))
+                put("name", JsonPrimitive(r.name))
+                put("existed", JsonPrimitive(r.existed))
+                // approved=true 表示这张图早就在本人相册里，没有再进审核区
+                put("approved", JsonPrimitive(r.approved))
+                put("pending", JsonPrimitive(!r.approved))
+                put("ref", JsonPrimitive(
+                    if (r.approved) "/album/img/$myDir/${r.name}"
+                    else "/album/img/${AlbumStore.REVIEW}/${r.name}"
+                ))
+                put("dir", JsonPrimitive(
+                    if (r.approved) AlbumStore.ROOT + "/" + myDir
+                    else AlbumStore.ROOT + "/" + AlbumStore.REVIEW
+                ))
+                put("message", JsonPrimitive(if (r.approved) "已在相册中" else "已提交审核"))
+            }.toString()
+            AlbumStore.Submit.Banned -> HttpStatusCode.Forbidden to
+                """{"ok":false,"error":"这张图已被举报并撤下，不能再保存"}"""
+            AlbumStore.Submit.Missing -> HttpStatusCode.NotFound to
+                """{"ok":false,"error":"表情包里没有这张图"}"""
+            AlbumStore.Submit.Invalid -> HttpStatusCode.BadRequest to
+                """{"ok":false,"error":"无效图片：需为 data:image/(png|jpeg|webp|gif|bmp|avif);base64,，且不超过 10MB"}"""
         }
+    }
+
+    /** 提交类端点共用的响应 */
+    private suspend fun respondSubmit(call: ApplicationCall, r: AlbumStore.Submit) {
+        val (status, body) = submitResult(me(call), r)
+        call.respondText(body, contentType = ContentType.Application.Json, status = status)
     }
 
     private fun userStatsJson(): JsonObject = buildJsonObject {

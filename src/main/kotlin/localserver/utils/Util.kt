@@ -70,8 +70,11 @@ object Util {
      *
      * 直接 writeText 到目标文件时，进程若在写一半退出会留下半截 JSON，
      * 之后每次读都解析失败 —— 表现为会话白屏、最后一条消息判不出来。
+     *
+     * 各 store（相册审核归属表等）的小 JSON 也走这里：它们同样是「读整份 → 改 → 整份覆写」，
+     * 留半截文件只会更糟（相册审核区会整批失去归属，图变成谁也审不了的无主项）。
      */
-    private fun writeAtomic(file: File, text: String) {
+    fun writeAtomic(file: File, text: String) {
         file.parentFile?.let { if (!it.exists()) it.mkdirs() }
         val tmp = File(file.parentFile, file.name + ".tmp")
         try {

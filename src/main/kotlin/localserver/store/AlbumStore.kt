@@ -112,6 +112,24 @@ object AlbumStore {
 
     private fun indexFile(): File = File(reviewDir(), "index.json")
 
+    /** [pending] 的结果缓存（时刻, 结果）。写归属表或删审核区文件时作废，见 [writeIndex] */
+    private var pendingCache: Pair<Long, List<Pending>>? = null
+
+    /**
+     * 审核区的文件在**归属表之外**被改动时（拉黑、`PictureStore.deleteEverywhere`、
+     * 甚至手工删文件）作废 [pending] 的缓存。
+     *
+     * 缓存只活 1 秒，理论上等一下就自愈；但拉黑之后页面会立刻 re-load，
+     * 撞上这 1 秒就会看到"已经删掉的图还在队列里"，点通过又回 404 —— 不如显式清掉。
+     */
+    @Synchronized
+    fun invalidate() {
+        pendingCache = null
+    }
+
+    /** [pending] 缓存有效期：短到不会让人看出"刚传的图还没出现"，长到够画完一屏缩略图 */
+    private const val PENDING_CACHE_MS = 1000L
+
     private fun ownFile(user: String, name: String): File? =
         if (!IMAGE_NAME.matches(name)) null else File(File(ROOT, dirNameOf(user)), name)
 
@@ -127,6 +145,7 @@ object AlbumStore {
      * 读归属表。坏文件当成空表：审核只是多一道人工，读不出来时宁可从"无主"开始，
      * 也不能让整个相册 500。
      */
+    @Synchronized
     private fun loadIndex(): MutableMap<String, JsonElement> = try {
         val f = indexFile()
         if (!f.isFile) mutableMapOf()
@@ -140,10 +159,25 @@ object AlbumStore {
         mutableMapOf()
     }
 
+    /**
+     * 写归属表。
+     *
+     * **必须原子写**（临时文件 + rename）：这份表是「读整份 → 改 → 整份覆写」，
+     * 直接 writeText 时进程在写一半退出会留下半截 JSON，而 [loadIndex] 把坏文件当空表兜住 ——
+     * 于是审核区里的图**全部失去归属**，`approve()` 只回 Missing，谁也审不了。
+     * 相册的审核归属表比聊天存档更值得这一下，它没有别的副本可以重建。
+     *
+     * 写完顺手把 [pendingCache] 作废：那份缓存是 [pending] 的结果快照。
+     */
+    @Synchronized
     private fun writeIndex(index: Map<String, JsonElement>) {
         try {
             reviewDir()
-            indexFile().writeText(buildJsonObject { put("items", JsonObject(index)) }.toString())
+            Util.writeAtomic(
+                indexFile(),
+                buildJsonObject { put("items", JsonObject(index)) }.toString()
+            )
+            pendingCache = null
         } catch (e: Exception) {
             Logger.error("Failed to write album review index: ${e.message}")
         }
@@ -164,9 +198,16 @@ object AlbumStore {
      *
      * 只信 index 会漏掉手工拷进来的文件；只信文件则不知道是谁提交的。
      * 两边取并集：文件在、index 里没有的项按"无主"处理（只有 control 看得到）。
+     *
+     * **结果缓存 1 秒**：`/album/img/review/<name>` 每张缩略图都要问一次"这张是否待审、
+     * 谁提交的"，一屏 24 张就是 24 次「扫审核区目录 + 读 index.json + 读举报黑名单」。
+     * 缓存只在 [PENDING_CACHE_MS] 内有效，且任何写归属表的动作都会把它作废（[writeIndex]），
+     * 所以刚上传/刚审核完的图立刻就能看到，不会出现"传了却看不见"。
      */
     @Synchronized
     fun pending(): List<Pending> {
+        val now = System.currentTimeMillis()
+        pendingCache?.let { (at, list) -> if (now - at <= PENDING_CACHE_MS) return list }
         val index = loadIndex()
         val files = reviewDir().listFiles { f -> f.isFile && IMAGE_NAME.matches(f.name) }.orEmpty()
         val banned = ReportStore.banned().toSet()
@@ -179,13 +220,15 @@ object AlbumStore {
             }
         }
         if (dirty) writeIndex(index)
-        return files
+        val result = files
             .filter { it.name !in banned }
             .map { f ->
                 val value = index[f.name]
                 Pending(f.name, usersOf(value), atOf(value).takeIf { it > 0 } ?: f.lastModified(), sourceOf(value))
             }
             .sortedByDescending { it.at }
+        pendingCache = now to result
+        return result
     }
 
     /** 我自己提交、还在审核中的图片 */
@@ -214,7 +257,12 @@ object AlbumStore {
      *
      * 已经在本人的相册里的图直接回 [Submit.Ok.approved] = true —— 再送一次审核只会让人
      * 以为自己的图被撤了。已经在审核区里就只往 [Pending.users] 里加一个人。
+     *
+     * **这里必须与其它审核动作一样加锁**：归属表是「读整份 → 改 → 整份覆写」，
+     * 两个用户同时上传不同图片时若不加锁，后写的那次会覆盖先写的，前一张图就成了
+     * "文件在、归属表里没有"的无主项 —— [approve] 只会回 Missing，谁也审不了它。
      */
+    @Synchronized
     fun submitBytes(bytes: ByteArray, ext: String, user: String, source: String = "upload"): Submit {
         if (bytes.isEmpty() || bytes.size > MAX_BYTES) return Submit.Invalid
         if (!PictureStore.isAllowedSubtype(ext)) return Submit.Invalid

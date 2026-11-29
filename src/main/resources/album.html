@@ -1,4 +1,4 @@
-﻿<html lang="zh-CN">
+<html lang="zh-CN">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -347,6 +347,7 @@
             sel: null,
             control: false,
             me: '',
+            proxy: false, // 走本机反向代理进来的客户端：上传要改用 WS（见 shouldUploadViaWs）
             filterUser: '',
             busy: false
         };
@@ -373,12 +374,28 @@
         }
 
         /**
-         * 连一次 WS 换令牌，回 {token, ip, serverIp, proxied}。
-         * 连不上就静静地退回去（按源地址推导），页面照常能用，只是反代客户端认不出自己。
+         * 连一次 WS 换令牌，同时把它留着当**上传通道**。
+         *
+         * 回 {token, ip, serverIp, me}；连不上就静静地退回去（按源地址推导），
+         * 页面照常能用，只是反代客户端认不出自己、上传也只能走 HTTP。
+         *
+         * 与早先的差别：**不关连接**。走本机反向代理进来的客户端，HTTP 请求的源地址
+         * 被代理改写成了服务器自己，只有这条 WS 的握手地址是可信的 —— 所以上传图
+         * 也从这条连接走（见 uploadViaWs），而不是"拿令牌再走 HTTP"：
+         * 令牌要拼在 URL 上、还会被反代的请求体上限挡掉大图。
          */
+        var uploadSocket = null;
+
         function askClaim() {
             return new Promise(function (resolve) {
                 if (!window.WebSocket) return resolve(null);
+                // 重连前先把上一条收掉：它可能卡在 CONNECTING，留着只会在回调里
+                // 跟新连接抢 uploadSocket
+                if (uploadSocket) {
+                    var old = uploadSocket;
+                    uploadSocket = null;
+                    try { old.close(); } catch (e) { /* 已经关了 */ }
+                }
                 // host 跟着当前页面走（用域名/反代进来才对得上），与 chat.html 同拼法
                 var url = 'ws://' + location.host + '/album/ws';
                 var ws;
@@ -386,7 +403,7 @@
                 function finish(value) {
                     if (done) return;
                     done = true;
-                    try { ws.close(); } catch (e) { /* 已经关了 */ }
+                    if (!value) { try { ws.close(); } catch (e) { /* 已经关了 */ } }
                     resolve(value);
                 }
                 try {
@@ -394,7 +411,8 @@
                 } catch (e) {
                     return resolve(null);
                 }
-                // 3 秒没回就当没有这回事：老行为（按源地址推导）照常可用
+                // 3 秒没回就当没有这回事：老行为（按源地址推导）照常可用，
+                // 连接也会被 finish(null) 关掉 —— 不留一条半死的连接占着 uploadSocket
                 var timer = setTimeout(function () { finish(null); }, 3000);
                 ws.onmessage = function (ev) {
                     clearTimeout(timer);
@@ -402,13 +420,68 @@
                     try { o = JSON.parse(ev.data); } catch (e) { o = null; }
                     if (o && o.type === 'hello' && o.token) {
                         claim = o.token;
+                        uploadSocket = ws;
+                        // 换成"上传响应"的监听器：之后这条连接上只会来 submitted 帧
+                        ws.onmessage = null;
                         finish(o);
                     } else {
                         finish(null);
                     }
                 };
                 ws.onerror = function () { clearTimeout(timer); finish(null); };
-                ws.onclose = function () { clearTimeout(timer); finish(null); };
+                ws.onclose = function () {
+                    clearTimeout(timer);
+                    if (uploadSocket === ws) uploadSocket = null;
+                    finish(null);
+                };
+            });
+        }
+
+        /**
+         * 这张图该走 WS 上传吗？
+         *
+         * 判据是 `/album/whoami` 回的 `proxy` 标志（令牌认出来的地址 ≠ HTTP 源地址），
+         * 也就是"这个客户端是走反向代理进来的"—— 只有它必须靠 WS 定身份。
+         * 直连的用户照旧走 HTTP：那条路径有明确的 HTTP 状态码与重试语义，更好排错。
+         */
+        function shouldUploadViaWs() {
+            return !!(state.proxy && uploadSocket && uploadSocket.readyState === 1);
+        }
+
+        /**
+         * 走 WS 传一张图：发一帧 `{type:'upload', data}`，等一帧 `{type:'submitted', ...}`。
+         *
+         * 同一个回包里可能还有别帧（未来的广播），这里按 type 过滤；超时就当失败，
+         * 免得一次丢包把整批上传卡死。
+         */
+        function uploadViaWs(dataUrl) {
+            return new Promise(function (resolve, reject) {
+                var ws = uploadSocket;
+                if (!ws || ws.readyState !== 1) {
+                    reject(new Error('上传连接已断开，请刷新页面'));
+                    return;
+                }
+                var timer = setTimeout(function () {
+                    ws.removeEventListener('message', onMsg);
+                    reject(new Error('上传超时'));
+                }, 60000);
+                function onMsg(ev) {
+                    var o = null;
+                    try { o = JSON.parse(ev.data); } catch (e) { o = null; }
+                    if (!o || o.type !== 'submitted') return;
+                    clearTimeout(timer);
+                    ws.removeEventListener('message', onMsg);
+                    if (o.ok === false) reject(new Error(o.error || '上传失败'));
+                    else resolve(o);
+                }
+                ws.addEventListener('message', onMsg);
+                try {
+                    ws.send(JSON.stringify({ type: 'upload', data: dataUrl }));
+                } catch (e) {
+                    clearTimeout(timer);
+                    ws.removeEventListener('message', onMsg);
+                    reject(new Error('发送失败：' + e.message));
+                }
             });
         }
 
@@ -739,6 +812,19 @@
             uploadAll(files);
         });
 
+        /**
+         * 上传前确认通道可用。
+         *
+         * 反代客户端**必须**有那条 WS 才能定身份：连接断掉时静默退回 HTTP 会把图存到
+         * 代理自己的用户名下（用户自己看不到），所以这里先重连一次。重连也失败就认了 ——
+         * 至少不会假装成功。
+         */
+        function readyForUpload() {
+            if (uploadSocket && uploadSocket.readyState === 1) return Promise.resolve();
+            if (state.proxy) return askClaim();
+            return Promise.resolve();
+        }
+
         function uploadAll(files) {
             state.busy = true;
             document.getElementById('uploadBtn').disabled = true;
@@ -760,6 +846,9 @@
                 var f = files[i++];
                 setProgress(5 + 90 * (i / files.length));
                 readAsDataUrl(f).then(function (dataUrl) {
+                    // 反代客户端走 WS（HTTP 的源地址是代理自己的，认不出上传者）；
+                    // 直连或 WS 没连上仍走 HTTP
+                    if (shouldUploadViaWs()) return uploadViaWs(dataUrl);
                     return postJson('/album/upload', { data: dataUrl });
                 }).then(function (r) {
                     done++;
@@ -769,7 +858,7 @@
                     toast('「' + f.name + '」上传失败：' + err.message, true);
                 }).then(next);
             }
-            next();
+            readyForUpload().then(next);
         }
 
         function readAsDataUrl(file) {
@@ -896,6 +985,8 @@
         }).then(function (r) {
             state.control = !!r.control;
             state.me = r.me || '';
+            // 走反向代理进来的客户端：HTTP 源地址是代理自己的，上传得走那条 WS
+            state.proxy = !!r.proxy;
             if (state.control) {
                 document.getElementById('tabReview').style.display = '';
                 document.getElementById('tabAll').style.display = '';
