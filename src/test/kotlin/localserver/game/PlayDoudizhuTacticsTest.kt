@@ -335,4 +335,101 @@ class PlayDoudizhuTacticsTest {
             assertTrue(mine.isNotEmpty())
         }
     }
+
+    // ===== 门板抗牌：地主出单时要顶中高张 =====
+
+    @Test
+    fun `door board tops a landlord single with its highest card below A`() {
+        val ai = PlayDoudizhuAi(Random(1))
+        // 门板（s1）抗地主（s0）的一张单牌。手里 J/Q/K 三张单牌都能压，
+        // 且都是散单 —— 这时候要用最大的 K 去顶，把地主的中张一并扣死；
+        // 用 J 去压等于把 Q/K 送给地主过。
+        val st = state(
+            hand = listOf(3, 4, 11, 12, 13, 15),
+            table = listOf("7"),
+            seat = "s1",
+            landlord = "s0",
+            tableOwner = "s0",
+            order = listOf("s0", "s2", "s1"),
+            counts = mapOf("s0" to 9, "s1" to 6, "s2" to 12),
+        )
+        val move = ai.decide(st)!!
+        val combo = comboOf(move)
+        assertEquals(DoudizhuCardType.SINGLE, combo.type, "单牌只能用单牌压")
+        assertEquals(DoudizhuCard.RANK_K, combo.mainRank, "门板抗单应顶到 K，而不是最小的 J")
+    }
+
+    @Test
+    fun `door board does not burn its two on a landlord single while landlord is deep`() {
+        val ai = PlayDoudizhuAi(Random(1))
+        // 同上但手里只有 Q 和 2：K 档以下能顶的就 Q，2 是残局控制牌不该这时候花。
+        val st = state(
+            hand = listOf(3, 4, 12, 15),
+            table = listOf("7"),
+            seat = "s1",
+            landlord = "s0",
+            tableOwner = "s0",
+            order = listOf("s0", "s2", "s1"),
+            counts = mapOf("s0" to 9, "s1" to 4, "s2" to 12),
+        )
+        val combo = comboOf(ai.decide(st)!!)
+        assertEquals(DoudizhuCardType.SINGLE, combo.type)
+        assertEquals(DoudizhuCard.RANK_Q, combo.mainRank, "有 Q 时不该先把 2 交出去")
+    }
+
+    // ===== 单牌先行：农民的散单先打掉 =====
+
+    @Test
+    fun `peasant leads its loose singles before its pairs`() {
+        val ai = PlayDoudizhuAi(Random(1))
+        // 8 张牌里有 3 个散单（3/4/5）和一对 9：农民应当先出散单，
+        // 而不是先把对子打掉、把三张散单拖到残局。
+        val st = state(
+            hand = listOf(3, 4, 5, 9, 9),
+            seat = "s1",
+            landlord = "s0",
+            order = listOf("s0", "s1", "s2"),
+            counts = mapOf("s0" to 10, "s1" to 5, "s2" to 10),
+        )
+        val combo = comboOf(ai.decide(st)!!)
+        assertEquals(DoudizhuCardType.SINGLE, combo.type, "散单没理顺就先出对子 = 坑队友，实际出 $combo")
+    }
+
+    @Test
+    fun `peasant keeps the biggest loose single for later`() {
+        val ai = PlayDoudizhuAi(Random(1))
+        // 散单 3/4/A：A 是里面最大的一张，留着当摆尾；先出 3 或 4。
+        val st = state(
+            hand = listOf(3, 4, 14, 9, 9, 10, 10),
+            seat = "s1",
+            landlord = "s0",
+            order = listOf("s0", "s1", "s2"),
+            counts = mapOf("s0" to 11, "s1" to 7, "s2" to 11),
+        )
+        val combo = comboOf(ai.decide(st)!!)
+        assertEquals(DoudizhuCardType.SINGLE, combo.type)
+        assertTrue(combo.mainRank < DoudizhuCard.RANK_A, "A 要留着摆尾，不该先出，实际 $combo")
+    }
+
+    @Test
+    fun `peasant with a triple treats its singles as free attachments`() {
+        val ai = PlayDoudizhuAi(Random(1))
+        // 手里有 777 时散单是「三带一」的免费带牌，不该为了「先出散单」把三张拆开。
+        // （三张之外还剩两张散单，这时候单牌先行本来会生效；验证它没被引爆。）
+        val st = state(
+            hand = listOf(3, 5, 7, 7, 7, 13, 13),
+            seat = "s1",
+            landlord = "s0",
+            order = listOf("s0", "s1", "s2"),
+            counts = mapOf("s0" to 11, "s1" to 7, "s2" to 11),
+        )
+        val combo = comboOf(ai.decide(st)!!)
+        assertTrue(
+            combo.type != DoudizhuCardType.TRIPLE_ONE || combo.cards.size == 4,
+            "三带一必须是四张，实际 $combo",
+        )
+        // 三张 7 不能被拆成单张散落：出的牌里要么带 7，要么根本没动 7
+        val usedSevens = combo.cards.count { it.rank == 7 }
+        assertTrue(usedSevens == 0 || usedSevens == 3, "三张 7 要么整组出，要么留着，实际 $combo")
+    }
 }

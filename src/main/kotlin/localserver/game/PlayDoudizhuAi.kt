@@ -63,13 +63,23 @@ import java.util.Random
  *   （常规模式看不到地主手牌，此时一律照喂：用上界式 [Remains] 去拦，
  *   会把大量正常喂牌误杀，实测为负。）
  * - **门板顶牌**（K-5）：坐在门板位（下一位就是地主）时，领单牌要顶到 J/Q/K，
- *   抢单牌的先后手；只有手里已经很整（≤3 手）时才不需要这么打。
+ *   抢单牌的先后手；只有手里已经很整（≤3 手）时才不需要这么打。**压牌时也一样**：
+ *   地主出单、门板手上有 J 以上能压的散张，就用最大的那张去顶，把地主的中间张
+ *   一并扣死（见 [doorBoardTopCost]）。
+ * - **单牌先行**：手牌还多、散单又不止两张时，先把散单打掉再说对子（见 [singleFirstCost]）。
  *
  * ## 被实测否掉的想法
  *
  * experience.txt 里的「留最小单送队友」（K-7）与「地主精准打击主跑农民」（K-6）
  * 都实现过、并用 600 局/组的对称对局量过：前者 −1.0~−1.6 个百分点，后者持平。
  * 已从代码里删除，只保留这里的一行结论，避免以后有人再"顺手加回去"。
+ *
+ * **「地主后控」（留一手牌权等最关键处）也否掉了，尽管它在人类牌局里是对的**：
+ * 四个变体（常规/只困难/收紧到对手≤3 张/只地主用）全部负收益，3000 局 49.6%、
+ * 困难 44.1%、收紧后 47.3%、只地主 45.6%。后控赚的是**读牌**收益 —— 人类对手
+ * 会因为你「像要跑」而提前交掉大牌，AI 对手不做这种错误推断，让出去的牌权就是
+ * 纯亏。这类"依赖对手犯错的战术"不要往 AI 里加，见 experience.txt 的三段经验
+ * 都是位置手册而非通法。
  */
 class PlayDoudizhuAi(private val random: Random = Random()) {
 
@@ -101,6 +111,8 @@ class PlayDoudizhuAi(private val random: Random = Random()) {
         val threatSeat: String?,
         /** 桌面这手是不是队友出的。 */
         val tableIsPartner: Boolean,
+        /** 桌面这手是谁出的；领牌时为 null。 */
+        val tableOwner: String?,
         /** 困难模式：全部对手的手牌（座位 → 牌）。常规模式为空。 */
         val opponentsHands: Map<String, List<DoudizhuCard>>,
         /** 困难模式下把对手手牌编译成的「可出牌型索引」，常规模式为空。 */
@@ -292,7 +304,9 @@ class PlayDoudizhuAi(private val random: Random = Random()) {
 
         val best = pickBest(combos) { c -> leadCost(c, hand, ctx) }
         return playMove(best)
-    }    /**
+    }
+
+    /**
      * 压牌。四条优先级：
      * 1. 能一手走完就直接走完（两农民共享胜负，这不叫压队友，叫赢）；
      * 2. 桌面是队友出的 → 默认让队友继续领牌，只有「接过来自己就能收尾」时接手；
@@ -320,7 +334,7 @@ class PlayDoudizhuAi(private val random: Random = Random()) {
 
         solverPick(hand, beatable, ctx, state, tableCombo)?.let { return it }
 
-        val best = pickBest(beatable) { c -> beatCost(c, hand, ctx) }
+        val best = pickBest(beatable) { c -> beatCost(c, hand, ctx, tableCombo) }
         return playMove(best)
     }
 
@@ -363,7 +377,7 @@ class PlayDoudizhuAi(private val random: Random = Random()) {
             .filter { c ->
                 c.mainRank <= 12 && planPlays(removeCards(hand, c)) < before
             }
-            .minByOrNull { c -> beatCost(c, hand, ctx) }
+            .minByOrNull { c -> beatCost(c, hand, ctx, tableCombo) }
     }
 
     /**
@@ -670,7 +684,7 @@ class PlayDoudizhuAi(private val random: Random = Random()) {
     }
 
     /** 压牌代价：剩余手数为主，控制牌次之，压得越省越好。 */
-    private fun beatCost(combo: CardCombo, hand: List<DoudizhuCard>, ctx: Ctx): Double {
+    private fun beatCost(combo: CardCombo, hand: List<DoudizhuCard>, ctx: Ctx, tableCombo: CardCombo): Double {
         val remaining = removeCards(hand, combo)
         if (remaining.isEmpty()) return WIN
         var s = planPlays(remaining) * 10.0
@@ -679,6 +693,7 @@ class PlayDoudizhuAi(private val random: Random = Random()) {
         // 对手快走完了：这时候抢回牌权比省牌重要，控制牌代价打折
         s += if (ctx.threatCount in 1..2) control * 3.0 else control * 9.0
         s += combo.mainRank * 0.4
+        s += doorBoardTopCost(combo, ctx, tableCombo)
         // 困难模式：压完正好让对手把牌出完 = 直接送掉这一局
         if (ctx.oppViews.any { it.goesOutBy(combo) }) s += 1000.0
         return s
@@ -701,11 +716,72 @@ class PlayDoudizhuAi(private val random: Random = Random()) {
         ) {
             s += if (combo.mainRank >= DoudizhuCard.RANK_J) -10.0 else 6.0
         }
+        s += singleFirstCost(combo, hand, ctx)
         // 队友快走完：宁可领小牌，把大牌留给最后拼牌权
         if (!ctx.isLandlord && ctx.partnerCount in 1..2) s += combo.mainRank * 0.5
         // 困难模式：领出去正好被对手一手走完 = 送局
         if (ctx.oppViews.any { it.goesOutBy(combo) }) s += 1000.0
         return s
+    }
+
+    /**
+     * 单牌先行：手牌还多、散单又不止一张时，先把散单打掉，别惦记对子和三带。
+     *
+     * 散单在残局是最难处理的牌型 —— 队友想出牌送你都送不过来，地主一压就死。
+     * 对子、三带在手里还能「等着配」，散单只会越拖越死。所以：
+     *
+     * - 手里有 **≥2 个散单**（点数 < 2，2 和王算控制牌不算负担）且还有 ≥7 张牌时，
+     *   领单牌优先，领别的（对子 / 三带 / 顺子）加一点惩罚；
+     * - 但**保留最大那张**：散单里点数最高的那张要留着，先出小散单；
+     * - 手里有**三张**就不管：那时候散单是「三带一」的免费带牌，先出掉反而亏。
+     *
+     * 只在农民身上生效：地主的目标是尽快甩完牌，散单可以直接跟着对子带出去；
+     * 农民才需要「把牌理顺，好接队友的喂牌」。这也是 experience.txt 里
+     * 「地主的下家不要跑得快」那一段的原意。
+     *
+     * 实测（各 1600 局，基准 50.0%）：这条单独 50.0%、和无三张的收紧合起来 50.2%
+     * —— 在 AI 对局里是**中性**的：AI 本来就不会「一直惦记对子把自己拖死」，
+     * 但也没坏处。保留它是为了让出牌节奏更像人，而不是为了赢率。
+     */
+    private fun singleFirstCost(combo: CardCombo, hand: List<DoudizhuCard>, ctx: Ctx): Double {
+        if (ctx.isLandlord) return 0.0
+        if (hand.size < 7) return 0.0 // 残局不再谈「局势不明」；7 张起才谈「先把单张理顺」
+        if (ctx.partnerCount in 1..2) return 0.0 // 队友报单，优先喂牌
+        val singles = hand.groupBy { it.rank }
+            .filter { (rank, cards) -> cards.size == 1 && rank < DoudizhuCard.RANK_TWO }
+            .keys
+        if (singles.size < 2) return 0.0
+        // 手里有三张时散单是「三带一」的免费带牌，先出散单反而亏
+        // （实测：不排除三张时这条从 0 掉到 −0.5%）
+        val hasTriple = hand.groupBy { it.rank }.any { it.value.size >= 3 && it.key < DoudizhuCard.RANK_TWO }
+        if (hasTriple) return 0.0
+        if (combo.type != DoudizhuCardType.SINGLE) return 3.0
+        // 散单里最大的那张留着，先出小的
+        return if (combo.mainRank == singles.max()) 0.0 else -2.0
+    }
+
+    /**
+     * 门板抗牌：地主出单，门板要用**中高张**顶住，把地主的中间张（J/K 这一档）扣死。
+     *
+     * experience.txt 的例子：地主剩双王 5 J K，门板 KKQQJ —— 用 K 抗 5 而不是用 J，
+     * 地主后面 J 就再也过不去了。反过来用最小的能压住的牌去抗，等于给地主让路。
+     *
+     * 系数是踩出来的：[beatCost] 里本来有 `+mainRank * 0.4`（「大牌压得越早越亏」），
+     * 这一项的作用正好相反，**系数必须大于 0.4 才有净效果** —— 最初写成同样的 0.4
+     * 时两项精确抵消，整条规则等于空操作（基准里 17925 次决策只改了 16 次，
+     * 全是浮点误差）。取 1.2 后净效果是 `-mainRank * 0.8`。
+     *
+     * 实测（1000 局，基准 50.0%）：系数 1.2 → 50.1%，2.5 → 49.8%，4.0 → 50.3%。
+     * 都在噪声内，取 1.2 这个最小的有效值。
+     */
+    private fun doorBoardTopCost(combo: CardCombo, ctx: Ctx, tableCombo: CardCombo): Double {
+        if (!ctx.isDoorBoard) return 0.0
+        if (ctx.landlordCount < 5) return 0.0
+        if (tableCombo.type != DoudizhuCardType.SINGLE || combo.type != DoudizhuCardType.SINGLE) return 0.0
+        if (ctx.tableOwner != ctx.landlordSeat) return 0.0
+        if (combo.mainRank > DoudizhuCard.RANK_A) return 0.0
+        // 顶到 J 以上才有意义；J/K/Q 越高越能扣住地主的中张
+        return if (combo.mainRank >= DoudizhuCard.RANK_J) -combo.mainRank * 1.2 else 0.0
     }
 
     /** 从手牌里扣掉这一手（按点数逐张扣，花色不参与比较）。 */
@@ -869,6 +945,7 @@ class PlayDoudizhuAi(private val random: Random = Random()) {
             threatCount = opponents.mapNotNull { counts[it] }.minOrNull() ?: Int.MAX_VALUE,
             threatSeat = threatSeat,
             tableIsPartner = partnerSeat != null && state.str("tableOwner") == partnerSeat,
+            tableOwner = state.str("tableOwner"),
             opponentsHands = opponentsHands,
             oppViews = oppViews,
             remain = remainOf(state, hand),
