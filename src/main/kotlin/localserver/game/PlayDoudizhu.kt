@@ -89,6 +89,15 @@ class PlayDoudizhu(
     private var bombCount: Int = 0
     private var rocketCount: Int = 0
 
+    /**
+     * 已经打出去的牌按点数计数（rank → 张数）。
+     *
+     * 这是**公开信息**：桌上出过什么牌三个人都看得见，真人本来就要自己记。
+     * 引擎把它整理成结构化字段下发（`playedCounts`），机器人据此算「外面还剩哪些牌」——
+     * 记断张、算关键点位、判断绝张全靠它。不含任何人的手牌信息。
+     */
+    private val playedCounts = LinkedHashMap<Int, Int>()
+
     /** 本局三人得分（座位 -> 分），结算时写入。 */
     private val scores = LinkedHashMap<String, Int>()
 
@@ -178,6 +187,7 @@ class PlayDoudizhu(
         order.forEach { playsCount[it] = 0 }
         bombCount = 0
         rocketCount = 0
+        playedCounts.clear()
         room.addLog(
             "${room.nameOf(landlordSeat)} 以 $highestBid 分成为地主，" +
                 "拿走底牌 ${bottom.joinToString(" ") { it.label() }}（共 ${hands[landlordSeat]!!.size} 张）并先出牌"
@@ -251,6 +261,7 @@ class PlayDoudizhu(
             val it = hand.indexOfFirst { it.rank == card.rank && it.suit == card.suit }
             hand.removeAt(it)
         }
+        cards.forEach { c -> playedCounts[c.rank] = (playedCounts[c.rank] ?: 0) + 1 }
         when (combo.type) {
             DoudizhuCardType.BOMB -> bombCount++
             DoudizhuCardType.ROCKET -> rocketCount++
@@ -588,6 +599,16 @@ class PlayDoudizhu(
             tableCards!!.forEach { c -> add(JsonPrimitive(c.label())) }
         })
         put("tableOwner", if (tableOwner.isEmpty()) JsonNull else JsonPrimitive(tableOwner))
+
+        // 本局出牌顺序（叫分后座次序）。这是公开信息：谁坐在谁上家看得见，
+        // 机器人靠它判断「门板位」「喂队友会不会被地主截胡」，真人界面上也有座位顺序。
+        put("turnOrder", buildJsonArray { order.forEach { add(JsonPrimitive(it)) } })
+
+        // 已出牌点数统计（公开信息，桌上出过什么三个人都看得见）。
+        // 机器人据此算「外面还剩什么」，判断绝张/叫杀；不含任何人的手牌。
+        put("playedCounts", buildJsonObject {
+            playedCounts.forEach { (rank, n) -> put(rank.toString(), JsonPrimitive(n)) }
+        })
 
         put("baseScore", JsonPrimitive(baseScore))
         put("bombCount", JsonPrimitive(bombCount))
