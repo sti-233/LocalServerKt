@@ -184,19 +184,20 @@ class PlayDoudizhuAiPlayTest {
     // ===== 农民配合 =====
 
     @Test
-    fun `ai peasant never beats its own partner`() {
+    fun `ai peasant does not break a pair to beat its own partner`() {
         val ai = PlayDoudizhuAi(Random(1))
-        // 桌面单 9 是队友（s2）出的；自己能压也应当让给队友
+        // 桌面单 9 是队友（s2）出的。手里 10 10 是一对，拆开去接等于多一手，
+        // 这种亏本接手必须让给队友。（白捡式的接手见 PlayDoudizhuTacticsTest）
         val st = playState(
-            hand = listOf(10, 11, 12, 3),
+            hand = listOf(10, 10, 3),
             table = listOf("9"),
             seat = "s1",
             landlord = "s0",
-            counts = mapOf("s0" to 10, "s1" to 4, "s2" to 8),
+            counts = mapOf("s0" to 10, "s1" to 3, "s2" to 8),
             tableOwner = "s2",
             partnerHand = listOf(4, 5, 6, 7, 8, 9, 10, 11),
         )
-        assertEquals("pass", ai.decide(st)!!.action, "不该压自己队友出的牌")
+        assertEquals("pass", ai.decide(st)!!.action, "拆对子压队友的牌是亏的，应当 pass")
     }
 
     @Test

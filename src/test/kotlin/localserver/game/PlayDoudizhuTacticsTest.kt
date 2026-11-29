@@ -243,6 +243,60 @@ class PlayDoudizhuTacticsTest {
         assertEquals(listOf(15), ranksOf(move), "两个农民都压不住 2，应出 2 拿牌权")
     }
 
+    // ===== 队友领牌：不全程让位 =====
+
+    @Test
+    fun `peasant takes over a partner lead when the same cards were its own play`() {
+        val ai = PlayDoudizhuAi(Random(1))
+        // 队友（s2）领出单 5，我手里本来就是 5 5 7 9 这样的牌 —— 接过来打掉一张 5
+        // 不会让我更散（5 照样要一张张走），这就是白捡的一手，不该站着看。
+        // 地主手里没有比 5 大的牌，所以队友这手保不住，必须我来接。
+        val st = state(
+            hand = listOf(5, 5, 7, 9),
+            table = listOf("5"),
+            seat = "s1",
+            landlord = "s0",
+            tableOwner = "s2",
+            counts = mapOf("s0" to 2, "s1" to 4, "s2" to 3),
+        )
+        val move = ai.decide(st)!!
+        assertEquals("play", move.action, "队友的牌保不住时不能一路 pass 到底：${move.data}")
+    }
+
+    @Test
+    fun `peasant keeps passing on a partner lead it cannot cheaply improve on`() {
+        val ai = PlayDoudizhuAi(Random(1))
+        // 手里是 3 4 5 6 7 一条顺子，队友领单 5：接过来要拆顺子（手数反而变多），
+        // 这种情况仍然应该让队友继续领。
+        val st = state(
+            hand = listOf(3, 4, 5, 6, 7),
+            table = listOf("5"),
+            seat = "s1",
+            landlord = "s0",
+            tableOwner = "s2",
+            counts = mapOf("s0" to 2, "s1" to 5, "s2" to 3),
+        )
+        val move = ai.decide(st)!!
+        assertEquals("pass", move.action, "拆顺子去接队友的牌是亏的：${move.data}")
+    }
+
+    @Test
+    fun `peasant does not burn a two to take over a partner lead`() {
+        val ai = PlayDoudizhuAi(Random(1))
+        // 队友领单 5，我手里只有 2 能压：拿 2 去接队友等于把控制牌白送，
+        // 主牌超过 K 一律不接。
+        val st = state(
+            hand = listOf(2, 9, 9, 13),
+            table = listOf("5"),
+            seat = "s1",
+            landlord = "s0",
+            tableOwner = "s2",
+            counts = mapOf("s0" to 2, "s1" to 4, "s2" to 3),
+        )
+        val move = ai.decide(st)!!
+        assertEquals("pass", move.action, "不该用 2 去接队友的牌：${move.data}")
+    }
+
     // ===== 不变式：任何局面都产出合法动作 =====
 
     @Test
