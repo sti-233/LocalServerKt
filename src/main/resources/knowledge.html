@@ -854,14 +854,21 @@
         connect();
     }
 
+    // 面板「开着没有」一律走这里：className 是 'drawer' / 'drawer on'，用 indexOf('on')
+    // 判会被 'previewing' 之类带 on 的词误伤，按词边界匹配才稳。
+    function drawerOpen(id) {
+        var el = $(id);
+        return !!el && /(^|\s)on(\s|$)/.test(el.className);
+    }
+
     // ===== 视图 =====
     function setView(name) {
         // 详情/编辑是铺满图谱区的浮层：切页签时不收起来就会连带把新页签也盖住，
         // 看着像"页签点不动"。读详情没有数据可丢，直接收起；
         // 编辑器里有没保存的正文，要先问一句。
-        if ($('editor').className.indexOf('on') >= 0) {
+        if (drawerOpen('editor')) {
             if (!leaveEditor()) return;
-        } else if ($('detail').className.indexOf('on') >= 0) {
+        } else if (drawerOpen('detail')) {
             closeDetail();
         }
         S.view = name;
@@ -1210,7 +1217,7 @@
         if (!n) return;
         if (!silent) closeEditor(false);
         // 已经开着详情时再点关联项，不能拿被放大过的视角覆盖掉最初那一个
-        if (!silent && !$('detail').className.match(/\bon\b/)) S.detailCam = camOf();
+        if (!silent && !drawerOpen('detail')) S.detailCam = camOf();
         S.currentId = id;
         $('detail').className = 'drawer on';
         // 铺满整块之后正文区是高且会滚的容器：换一条知识点必须回到顶部，
@@ -1878,15 +1885,15 @@
         if (ev.key === 'Escape') {
             var open = document.querySelector('.modal.on');
             if (open) { open.className = 'modal'; return; }
-            if ($('editor').className.indexOf('on') >= 0) {
-                // 编辑态下 Esc 先回写作态，再按一次才退出编辑器
+            // 编辑态下 Esc 先回写作态，再按一次才退出编辑器
+            if (drawerOpen('editor')) {
                 if (S.editMode === 'preview') { setEditorMode('write'); return; }
                 leaveEditor(); return;
             }
-            if ($('detail').className.indexOf('on') >= 0) closeDetail();
+            if (drawerOpen('detail')) closeDetail();
         }
         // Ctrl/Cmd+S 保存
-        if ((ev.ctrlKey || ev.metaKey) && ev.key === 's' && $('editor').className.indexOf('on') >= 0) {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === 's' && drawerOpen('editor')) {
             ev.preventDefault();
             saveForm(false);
         }
