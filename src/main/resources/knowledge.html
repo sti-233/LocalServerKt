@@ -294,6 +294,48 @@
         .relatedItem .spacer { margin-left: auto; }
         .relatedItem .note { color: var(--muted); font-size: 12px; margin-left: 6px; }
 
+        /* ===== 公式编辑器 ===== */
+        /* 分组标签 + 一次只显示一组：一百多个符号平铺会把输入框挤没，分组后高度稳定在两行 */
+        .texBody { display: flex; flex-direction: column; padding-top: 10px !important; }
+        .texTabs {
+            display: flex; flex-wrap: wrap; gap: 4px; flex: 0 0 auto;
+            border-bottom: 1px solid var(--border); padding-bottom: 8px; margin-bottom: 8px;
+        }
+        .texTabs button {
+            font-family: inherit; font-size: 12.5px; padding: 5px 11px; cursor: pointer;
+            border: 1px solid var(--border); background: var(--card); color: var(--muted);
+            border-radius: 999px; line-height: 1;
+        }
+        .texTabs button:hover { border-color: var(--accent); color: var(--accent); }
+        .texTabs button.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+        .texPalette {
+            display: flex; flex-wrap: wrap; align-items: center; gap: 4px;
+            flex: 0 0 auto; min-height: 38px; margin-bottom: 10px;
+        }
+        .texPalette button {
+            font-family: "Cambria Math", Cambria, "Times New Roman", serif; font-size: 14px;
+            min-width: 32px; height: 30px; padding: 0 7px; border-radius: 6px; cursor: pointer;
+            border: 1px solid var(--border); background: var(--card); color: var(--text); line-height: 1;
+        }
+        .texPalette button:hover { border-color: var(--accent); color: var(--accent); }
+        .texMain { display: flex; flex: 1 1 auto; min-height: 0; gap: 10px; flex-wrap: wrap; }
+        .texMain > textarea {
+            flex: 1 1 320px; min-width: 0; min-height: 120px; resize: vertical;
+            font-family: Consolas, "Courier New", monospace; font-size: 13.5px; line-height: 1.6;
+        }
+        .texPreview {
+            flex: 1 1 320px; min-width: 0; min-height: 120px; max-height: 300px; overflow: auto;
+            border: 1px solid var(--border); border-radius: 8px; padding: 12px;
+            background: var(--fill); display: flex; align-items: center; justify-content: center;
+            font-size: 17px;
+        }
+        .texHint { flex: 0 0 auto; font-size: 12px; color: var(--danger); margin-top: 6px; min-height: 16px; }
+        .texDisp {
+            display: flex; align-items: center; font-size: 12.5px; color: var(--muted);
+            cursor: pointer; margin-right: auto;
+        }
+        .texDisp input { margin-right: 6px; }
+
         /* ===== 浮层 ===== */
         .modal {
             position: fixed; inset: 0; background: rgba(0,0,0,.42); z-index: 60;
@@ -488,9 +530,34 @@
             <p style="font-size:12.5px;color:var(--muted);line-height:1.7;margin-bottom:0">
                 公式是 LaTeX：<code>\frac{a}{b}</code> 分式、<code>x^2</code> 上标、<code>x_i</code> 下标、
                 <code>\sqrt{x}</code> 根号、<code>\sum_{i=1}^{n}</code> 求和、<code>\int_a^b</code> 积分。
+                <br><b>不用背</b>：正文工具条的 <code>$x$</code> / <code>$$</code> 会打开公式编辑器，
+                上面按分组摆着常用符号，点一下就插到光标处，右边实时看排版效果。
+                <br>已经写好的公式，在正文里双击它就能重新打开修改。
             </p>
         </div>
         <footer><button class="btn" id="synClose">知道了</button></footer>
+    </div>
+</div>
+
+<!-- 公式编辑器：符号面板 + 实时预览，确认后把 LaTeX 写回正文 -->
+<div class="modal" id="texModal">
+    <div class="box" style="max-width:860px">
+        <header>公式编辑器</header>
+        <div class="body texBody">
+            <div class="texTabs" id="texTabs"></div>
+            <div class="texPalette" id="texPalette"></div>
+            <div class="texMain">
+                <textarea id="texInput" spellcheck="false" placeholder="在这里写 LaTeX，或用上面的符号点出来&#10;例：\frac{a}{b}、x^2、\sum_{i=1}^{n} a_i"></textarea>
+                <div class="texPreview" id="texPreview"></div>
+                <div class="texHint" id="texError"></div>
+            </div>
+        </div>
+        <footer>
+            <label class="texDisp"><input type="checkbox" id="texDisplay"> 独立成行</label>
+            <div style="margin-left:auto"></div>
+            <button class="btn" id="texCancel">取消</button>
+            <button class="btn primary" id="texInsert">插入</button>
+        </footer>
     </div>
 </div>
 
@@ -581,6 +648,7 @@
         cy: null,
         cam: null,        // 图谱上次的视角 {zoom,x,y}，重建实例时还原
         layout: {},       // id -> {x, y}，只存本机
+        bodies: {},       // id -> {version, body}，详情/编辑用的正文缓存
         detailCam: null,  // 进详情前的图谱视角 {zoom,x,y}，退出时还原
         booted: false
     };
@@ -789,6 +857,30 @@
             applySnapshot(data);
             return data;
         });
+    }
+
+    // ===== 正文 =====
+    // 图谱快照只带摘要（几百个节点全塞正文首屏就废了），正文得单拉 /api/knowledge/node。
+    // 早先详情和编辑器都直接读 n.body —— 而快照里压根没有这个字段，于是详情一片空白、
+    // 编辑一进去就是空正文，保存等于把原文覆盖没了。
+    // 缓存按 version 命中：别人改过 version 就变，自然重拉。
+    function bodyOf(id) {
+        var c = S.bodies[id];
+        if (!c) return null;
+        var n = S.nodes[id];
+        if (n && c.version !== n.version) return null;
+        return c.body;
+    }
+
+    // resolve {ok:true, body} 或 {ok:false}；失败不抛，调用方自己决定要不要提示
+    function loadBody(id) {
+        var cached = bodyOf(id);
+        if (cached !== null) return Promise.resolve({ ok: true, body: cached });
+        return api('GET', '/api/knowledge/node?id=' + encodeURIComponent(id)).then(function (data) {
+            if (!data.__ok || !data.node) return { ok: false };
+            S.bodies[id] = { version: data.node.version, body: data.node.body || '' };
+            return { ok: true, body: S.bodies[id].body };
+        }).catch(function () { return { ok: false }; });
     }
 
     function refreshAll() {
@@ -1246,7 +1338,10 @@
 
         var html = '<h2 style="margin:0 0 8px;font-size:19px;line-height:1.4">' + esc(n.title) + '</h2>';
         if (tags) html += '<div style="margin-bottom:14px">' + tags + '</div>';
-        html += '<div class="prose" id="detailProse">' + renderMarkdown(n.body) + '</div>';
+        var cached = bodyOf(id);
+        html += '<div class="prose" id="detailProse">' +
+            (cached === null ? '<div class="empty" style="padding:20px 0">正在读取正文…</div>' : renderMarkdown(cached)) +
+            '</div>';
         html += '<div style="margin-top:20px;padding-top:14px;border-top:1px solid var(--border);font-size:12px;color:var(--muted)">' +
             esc(n.author || '') + ' 创建 · ' + esc(n.updatedBy || n.author || '') + ' 最后修改 ' + nowText(n.updatedAt) +
             ' · 版本 ' + (n.version || 1) + '</div>';
@@ -1283,6 +1378,23 @@
         var un = $('detailBody').querySelectorAll('[data-unlink]');
         for (var k = 0; k < un.length; k++) {
             un[k].onclick = function () { doUnlink(this.getAttribute('data-unlink')); };
+        }
+
+        // 正文没缓存才去拉：拉回来只补这一块，不重画整个面板（否则关联列表刚绑好的事件全丢）。
+        // 期间用户可能已经点去别的条目，落地前先确认还在看这一条。
+        if (cached === null) {
+            loadBody(id).then(function (res) {
+                if (S.currentId !== id || !drawerOpen('detail')) return;
+                var box = $('detailProse');
+                if (!box) return;
+                if (!res.ok) {
+                    box.innerHTML = '<div class="empty" style="padding:20px 0">正文加载失败，检查网络后重试</div>';
+                    return;
+                }
+                box.innerHTML = renderMarkdown(res.body) ||
+                    '<div class="empty" style="padding:20px 0">这条还没有正文，点「编辑」写一点</div>';
+                renderMath(box);
+            });
         }
     }
 
@@ -1357,13 +1469,37 @@
         S.editIdemKey = '';
         $('editorTitle').textContent = '编辑知识点';
         $('fTitle').value = n.title;
-        $('fBody').value = n.body || '';
         $('btnSave').disabled = false;
         renderTagEditor();
         setEditorMode('write');
         $('fTitle').focus();
-        updatePreviewNow();
-        updateCount();
+
+        // 正文是「在原内容上改」，不是从空白重写：快照里只有摘要，必须先把全文拉到输入框。
+        // 拉回来之前先把保存禁用 —— 否则这一瞬间按 Ctrl+S 等于用空正文覆盖原文。
+        var cached = bodyOf(id);
+        if (cached !== null) {
+            $('fBody').value = cached;
+            updatePreviewNow(); updateCount();
+            return;
+        }
+        $('fBody').value = '';
+        $('fBody').placeholder = '正在读取正文…';
+        $('btnSave').disabled = true;
+        updatePreviewNow(); updateCount();
+        loadBody(id).then(function (res) {
+            // 期间用户可能已经关掉编辑器或换了另一条在编
+            if (S.editingId !== id) return;
+            $('fBody').placeholder = '正文…回车换行，工具栏的按钮会直接把记号插到光标处';
+            $('btnSave').disabled = false;
+            if (!res.ok) {
+                // 读不到就保持禁用：拿不准原文是什么的时候，宁可不让提交
+                $('btnSave').disabled = true;
+                toast('正文加载失败，请关闭后重试', true);
+                return;
+            }
+            $('fBody').value = res.body;
+            updatePreviewNow(); updateCount();
+        });
     }
 
     function randomKey() {
@@ -1469,8 +1605,9 @@
     // ===== 工具条：把记号插到光标处 =====
     // 一律用「选中目标区间 → execCommand('insertText')」而不是拼好整段赋给 value：
     // 后者会把浏览器原生的撤销栈清空，点一下按钮就再也 Ctrl+Z 不回去了。
-    function replaceRange(start, end, text) {
-        var ta = $('fBody');
+    // id 可指定：公式编辑器那块 textarea 也走同一套逻辑。
+    function replaceRange(start, end, text, id) {
+        var ta = $(id || 'fBody');
         ta.focus();
         ta.setSelectionRange(start, end);
         var ok = false;
@@ -1545,15 +1682,214 @@
             case 'link': return wrapSel('[', '](https://)', '链接文字');
             case 'table': return insertBlock('| 列1 | 列2 |\n| --- | --- |\n| 内容 | 内容 |\n');
             case 'src': return insertBlock('```\n代码\n```\n');
-            // 公式：不带 $$ 的 $x$ 是行内，$$ 包起来是独立成行的大公式
-            case 'mitex': return wrapSel('$', '$', 'x^2');
-            case 'matex': return insertBlock('$$\nE = mc^2\n$$\n');
+            // 公式：不再插现成的 $x$ 占位符，直接开公式编辑器（符号面板 + 实时预览）
+            case 'mitex': openTexEditor('', false); return;
+            case 'matex': openTexEditor('', true); return;
         }
     }
 
     function openSyntaxHelp() {
         $('syntaxModal').className = 'modal on';
     }
+
+    // ===== 公式编辑器 =====
+    // 符号面板只在打开时建一次（一百多个按钮，每次重搭没必要）。
+    // 每条 [显示文本, 插入的 LaTeX, 选中回调]：插入后把该改的地方选中，
+    // 比如 \frac{}{} 插完选中分子、\sqrt{} 插完选中根号里的内容，接着打字就是填进去。
+    var TEX_GROUPS = [
+        { name: '常用', items: [
+            ['a/b', '\\frac{}{}', [6, 6]],
+            ['x²', '^{}', [2, 2]],
+            ['xᵢ', '_{}', [2, 2]],
+            ['√x', '\\sqrt{}', [6, 6]],
+            ['ⁿ√x', '\\sqrt[n]{}', [9, 9]],
+            ['( )', '\\left(\\right)', [6, 6]],
+            ['·', '\\cdot ', [-1, -1]],
+            ['±', '\\pm ', [-1, -1]]
+        ] },
+        { name: '希腊字母', items: [
+            ['α', '\\alpha '], ['β', '\\beta '], ['γ', '\\gamma '], ['δ', '\\delta '],
+            ['ε', '\\varepsilon '], ['ζ', '\\zeta '], ['η', '\\eta '], ['θ', '\\theta '],
+            ['λ', '\\lambda '], ['μ', '\\mu '], ['π', '\\pi '], ['ρ', '\\rho '],
+            ['σ', '\\sigma '], ['τ', '\\tau '], ['φ', '\\varphi '], ['ω', '\\omega '],
+            ['Γ', '\\Gamma '], ['Δ', '\\Delta '], ['Θ', '\\Theta '], ['Λ', '\\Lambda '],
+            ['Σ', '\\Sigma '], ['Φ', '\\Phi '], ['Ω', '\\Omega ']
+        ] },
+        { name: '运算', items: [
+            ['×', '\\times '], ['÷', '\\div '], ['±', '\\pm '], ['∓', '\\mp '],
+            ['·', '\\cdot '], ['∘', '\\circ '], ['∗', '\\ast '], ['≤', '\\le '],
+            ['≥', '\\ge '], ['≠', '\\ne '], ['≈', '\\approx '], ['≡', '\\equiv '],
+            ['∝', '\\propto '], ['∞', '\\infty '], ['∂', '\\partial '], ['∇', '\\nabla ']
+        ] },
+        { name: '积分 / 求和', items: [
+            ['∫', '\\int ', [0, 0]], ['∫ᵃᵇ', '\\int_{a}^{b} ', [-1, -1]],
+            ['∬', '\\iint '], ['∮', '\\oint '],
+            ['∑', '\\sum ', [0, 0]], ['∑ᵢⁿ', '\\sum_{i=1}^{n} ', [-1, -1]],
+            ['∏', '\\prod ', [0, 0]], ['lim', '\\lim_{x \\to 0} ', [-1, -1]],
+            ['d/dx', '\\frac{d}{dx} ', [-1, -1]], ['∂/∂x', '\\frac{\\partial}{\\partial x} ', [-1, -1]]
+        ] },
+        { name: '上下标 / 结构', items: [
+            ['aₙ', '_{n}'], ['aⁿ', '^{n}'], ['x̄', '\\bar{x}'], ['x̂', '\\hat{x}'],
+            ['x⃗', '\\vec{x}'], ['ẋ', '\\dot{x}'], ['ẍ', '\\ddot{x}'], ['x̃', '\\tilde{x}'],
+            ['⎴', '\\overline{}', [10, 10]], ['⎵', '\\underline{}', [11, 11]],
+            ['{ }', '\\{ ', [-1, -1]], ['[ ]', '\\left[\\right]', [7, 7]],
+            ['矩阵', '\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}', [-1, -1]],
+            ['方程组', '\\begin{cases} x = 1 \\\\ y = 2 \\end{cases}', [-1, -1]],
+            ['分段', '\\begin{cases} 1 & x > 0 \\\\ 0 & x \\le 0 \\end{cases}', [-1, -1]]
+        ] },
+        { name: '函数 / 集合', items: [
+            ['sin', '\\sin '], ['cos', '\\cos '], ['tan', '\\tan '], ['log', '\\log '],
+            ['ln', '\\ln '], ['exp', '\\exp '], ['max', '\\max '], ['min', '\\min '],
+            ['∈', '\\in '], ['∉', '\\notin '], ['⊂', '\\subset '], ['⊆', '\\subseteq '],
+            ['∪', '\\cup '], ['∩', '\\cap '], ['∅', '\\emptyset '], ['∀', '\\forall '],
+            ['∃', '\\exists '], ['∴', '\\therefore '], ['∵', '\\because ']
+        ] },
+        { name: '箭头', items: [
+            ['→', '\\to '], ['←', '\\leftarrow '], ['⇒', '\\Rightarrow '], ['⇐', '\\Leftarrow '],
+            ['⇔', '\\Leftrightarrow '], ['↦', '\\mapsto '], ['↗', '\\nearrow '], ['⇌', '\\rightleftharpoons ']
+        ] }
+    ];
+
+    var texBuilt = false;
+    var texTab = 0;
+    function buildTexPalette() {
+        if (texBuilt) return;
+        texBuilt = true;
+        var tabs = $('texTabs'), html = '';
+        TEX_GROUPS.forEach(function (g, gi) {
+            html += '<button type="button" data-g="' + gi + '">' + esc(g.name) + '</button>';
+        });
+        tabs.innerHTML = html;
+        for (var i = 0; i < tabs.children.length; i++) {
+            tabs.children[i].onclick = function () { texSwitchTab(+this.getAttribute('data-g')); };
+        }
+        texSwitchTab(0);
+    }
+
+    // 一次只渲染一组的按钮：七个组一百多个按钮全铺出来，输入框会被挤到屏幕外
+    function texSwitchTab(gi) {
+        texTab = gi;
+        var tabs = $('texTabs');
+        for (var i = 0; i < tabs.children.length; i++) {
+            var on = i === gi;
+            tabs.children[i].className = on ? 'on' : '';
+        }
+        var box = $('texPalette'), html = '';
+        TEX_GROUPS[gi].items.forEach(function (it, ii) {
+            // title 给完整 LaTeX：面板上显示的是排好的样子，想学写法可以悬停看
+            html += '<button type="button" data-i="' + ii + '" title="' + esc(it[1]) + '">' +
+                esc(it[0]) + '</button>';
+        });
+        box.innerHTML = html;
+        for (var j = 0; j < box.children.length; j++) {
+            // 同正文工具条：mousedown 阻止默认，否则焦点离开 textarea、选区归零
+            box.children[j].addEventListener('mousedown', function (ev) { ev.preventDefault(); });
+            box.children[j].onclick = function () {
+                var it = TEX_GROUPS[texTab].items[+this.getAttribute('data-i')];
+                texInsertSnippet(it[1], it[2]);
+            };
+        }
+    }
+
+    // 插到公式输入框的光标处；sel 是插完要选中的相对区间，[-1,-1] 表示光标落到末尾
+    function texInsertSnippet(tex, sel) {
+        var ta = $('texInput');
+        var s = ta.selectionStart, e = ta.selectionEnd;
+        var at = replaceRange(s, e, tex, 'texInput');
+        if (sel) {
+            if (sel[0] < 0) ta.setSelectionRange(at, at);
+            else {
+                var from = s + sel[0], to = s + sel[1];
+                ta.setSelectionRange(Math.min(from, at), Math.min(to, at));
+            }
+        } else {
+            ta.setSelectionRange(at, at);
+        }
+        texRender();
+    }
+
+    function texRender() {
+        var src = $('texInput').value;
+        var box = $('texPreview');
+        var hint = $('texError');
+        hint.textContent = '';
+        if (!src.trim()) {
+            box.innerHTML = '<span style="color:var(--muted);font-size:13px">上面写公式，这里实时看效果</span>';
+            return;
+        }
+        try {
+            // throwOnError：写错时给红字提示，而不是把 $ 号原样吐出来、让人以为没生效
+            box.innerHTML = katex.renderToString(src, { displayMode: true, throwOnError: true, errorColor: '#d64545' });
+        } catch (err) {
+            box.innerHTML = '<span style="color:var(--muted);font-size:13px">公式还不完整，继续写…</span>';
+            hint.textContent = String(err && err.message || err).replace(/^KaTeX parse error:\s*/, '');
+        }
+    }
+
+    // 打开公式编辑器。init 是要回填的初始 LaTeX；editRange 非空表示「改正文里那一段」，
+    // 提交时替换它而不是再插一份。
+    function openTexEditor(init, display, editRange) {
+        buildTexPalette();
+        texEditing = editRange || null;
+        $('texModal').className = 'modal on';
+        $('texInput').value = init || '';
+        $('texDisplay').checked = !!display;
+        texRender();
+        $('texInput').focus();
+        // 有初值时全选，改起来就是直接覆盖；空的时候光标落在开头
+        var ta = $('texInput');
+        ta.setSelectionRange(0, (init || '').length);
+    }
+
+    function closeTexEditor() {
+        $('texModal').className = 'modal';
+        texEditing = null;
+    }
+
+    function texCommit() {
+        var src = $('texInput').value.trim();
+        if (!src) { toast('公式还是空的', true); return; }
+        var display = $('texDisplay').checked;
+        // 行内用 $…$，独立成行用 $$…$$（独立公式得独占一段，否则会跟上下文字粘在一起）
+        var text = display ? ('$$\n' + src + '\n$$\n') : ('$' + src + '$');
+        // 从已有公式点进来的是「改这一段」：替换原区间，而不是再插一份
+        var edit = texEditing;
+        closeTexEditor();
+        var ta = $('fBody');
+        if (edit) {
+            replaceRange(edit.start, edit.end, text);
+            ta.setSelectionRange(edit.start, edit.start + text.length);
+            updatePreview(); updateCount();
+            toast('公式已更新');
+            return;
+        }
+        // 光标本来就夹在一对 $ 之间时当作改那一段：先探一次
+        if (display) insertBlock(text);
+        else {
+            replaceRange(ta.selectionStart, ta.selectionEnd, text);
+            updatePreview(); updateCount();
+        }
+        toast('已插入公式');
+    }
+
+    // 光标落在 $…$ 或 $$…$$ 里面时，取出这段公式回编辑器里改
+    // （texEditing 必须在 openTexEditor 之前赋值：那个函数会按传参重置它）
+    function texEditAtCaret() {
+        var ta = $('fBody');
+        var v = ta.value, pos = ta.selectionStart;
+        var re = /\$\$([\s\S]*?)\$\$|\$([^$\n]*?)\$/g, m;
+        while ((m = re.exec(v))) {
+            var start = m.index, end = m.index + m[0].length;
+            if (pos >= start && pos <= end) {
+                var display = !!m[1];
+                var inner = (m[1] !== undefined ? m[1] : m[2]).replace(/^\n+|\n+$/g, '');
+                openTexEditor(inner, display, { start: start, end: end });
+                return true;
+            }
+        }
+        return false;
+    }
+    var texEditing = null;
 
     function collectForm() {
         return {
@@ -1578,6 +1914,8 @@
                     done();
                     if (!data.__ok) { toast(data.error || '保存失败', true); return; }
                     S.nodes[data.node.id] = data.node;
+                    // 刚存的正文直接进缓存，省掉紧跟其后的详情/编辑再拉一次
+                    S.bodies[data.node.id] = { version: data.node.version, body: form.body };
                     S.rev = Math.max(S.rev, data.rev || 0);
                     closeEditor(false);
                     toast('已创建');
@@ -1595,6 +1933,7 @@
             done();
             if (data.__ok) {
                 S.nodes[data.node.id] = data.node;
+                S.bodies[data.node.id] = { version: data.node.version, body: form.body };
                 S.rev = Math.max(S.rev, data.rev || 0);
                 closeEditor(false);
                 toast('已保存');
@@ -1825,6 +2164,23 @@
     $('btnSyntaxHelp').onclick = openSyntaxHelp;
     $('synClose').onclick = function () { $('syntaxModal').className = 'modal'; };
 
+    // 公式编辑器
+    $('texInput').addEventListener('input', texRender);
+    $('texCancel').onclick = closeTexEditor;
+    $('texInsert').onclick = texCommit;
+    // Ctrl/Cmd+Enter 直接插入：手写成习惯的人不想去够按钮
+    $('texInput').addEventListener('keydown', function (ev) {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') { ev.preventDefault(); texCommit(); }
+    });
+    $('texModal').addEventListener('click', function (ev) {
+        if (ev.target === this) closeTexEditor();
+    });
+    // 双击正文里的公式 → 回编辑器改。只在写作态支持：
+    // 预览是渲染结果，反查源码位置要按 KaTeX 元素的顺序猜，容易改错那一段。
+    $('fBody').addEventListener('dblclick', function () {
+        texEditAtCaret();
+    });
+
     // 写作态下的 Markdown 快捷键
     $('fBody').addEventListener('keydown', function (ev) {
         if (!(ev.ctrlKey || ev.metaKey)) return;
@@ -1843,6 +2199,7 @@
         }).then(function (data) {
             if (!data.__ok) { toast(data.error || '覆盖失败', true); return; }
             S.nodes[data.node.id] = data.node;
+            S.bodies[data.node.id] = { version: data.node.version, body: c.mine.body };
             S.rev = Math.max(S.rev, data.rev || 0);
             closeConflict(); closeEditor(false);
             toast('已覆盖');
@@ -1858,6 +2215,7 @@
         }, { 'Idempotency-Key': S.editIdemKey }).then(function (data) {
             if (!data.__ok) { toast(data.error || '另存失败', true); return; }
             S.nodes[data.node.id] = data.node;
+            S.bodies[data.node.id] = { version: data.node.version, body: c.mine.body };
             S.rev = Math.max(S.rev, data.rev || 0);
             closeConflict(); closeEditor(false);
             toast('已另存为新条目');
