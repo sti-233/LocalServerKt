@@ -257,6 +257,53 @@ control 用户可以临时禁言某人（`/control` 面板的「禁言」卡片�
 - 范围与交互细节见 `docs/human-vs-ai-scope.md`、`docs/ai-entry-interaction-design.md`、`docs/single-ai-status-evidence-index.md`。
 
 
+## Knowledge（知识网络）
+| 端点 | 鉴权 | 用法 |
+|---|---|---|
+| `/knowledge` | auth | 跳转 `knowledge.html`：一个页面，三个视图（网络图 / 列表搜索 / 回收站） |
+| `/api/knowledge/whoami` | auth | 回 `{ok, me, control}`；页面启动的第一个请求，挂 auth 不挂 control |
+| `/api/knowledge/capabilities` | auth | 回 `{ok, module, api, sw, endpoints, hints}`，`no-store`。**Service Worker 的预留入口**：现在 `sw: false`，前端据此跳过注册 |
+| `/api/knowledge/rev` | auth | 回 `{ok, rev}`，`no-store`；给轮询兜底用 |
+| `/api/knowledge/graph?since=` | auth | 全量或增量快照 `{ok, rev, full, nodes, edges, removedNodes, removedEdges}`。`since=0`（或传未来值）回全量；节点在图里只带 `excerpt` + `bodyLength`，正文要单条取 |
+| `/api/knowledge/node?id=` | auth | 单条详情 `{ok, node, edges}`，含完整 `body` 与它所有连线 |
+| `/api/knowledge/search?q=&limit=` | auth | 搜索 `{ok, q, hits:[{node, match, score, tag}]}`。`match` 是 `tag` / `title` / `body` / `recent`，空 `q` 回最近变动 20 条 |
+| `/api/knowledge/tags` | auth | 标签用量 `{ok, tags:[{name, count}]}`，按次数倒序 |
+| `/api/knowledge/trash` | auth | 回收站 `{ok, items:[{node, deletedBy, deletedAt, restoreLeftMs}]}`；作者只看自己的，control 看全部 |
+| `POST /api/knowledge/node` | auth | 新建 `{title, body, tags}`；带 `Idempotency-Key` 头可安全重试（10 分钟窗口，重发拿回同一条） |
+| `POST /api/knowledge/node/update` | auth | 更新 `{id, version, title, body, tags}`。`version` 必须是读到的那个，否则 **409 并带回 `current`** |
+| `POST /api/knowledge/node/delete` | auth | 软删 `{id, version}`，进回收站 |
+| `POST /api/knowledge/node/restore` | auth | 恢复 `{id}`；作者 30 天内可恢复，control 不限 |
+| `POST /api/knowledge/node/purge` | auth + control | 彻底删除 `{id}`，连带它的连线 |
+| `POST /api/knowledge/edge` | auth | 连线 `{from, to, note?}`；**无向**，重复与自环都拒 |
+| `POST /api/knowledge/edge/update` | auth | 改关系说明 `{id, note}` |
+| `POST /api/knowledge/edge/delete` | auth | 断线 `{id}` |
+| `POST /api/knowledge/tag/rename`、`/tag/remove` | auth + control | 改标签名（同名合并去重）/ 删标签（不动正文） |
+| `/api/knowledge/export` | auth + control | 全量导出 `knowledge-graph.json`（含回收站内容） |
+| `/api/knowledge/ws` | auth | WebSocket。连上先收 `{type:"hello", rev, me}`，之后每次改动收 `{type:"changed", kind, ids, by, rev, at}` —— **只推信号不推内容**，前端拿 `rev` 去拉增量 |
+
+几个设计要点：
+
+- **冲突而不是覆盖**：所有人共用一个知识库，编辑走乐观锁 —— 保存时带自己看到的 `version`，
+  服务端比对，不一致就回 409 加对方现在的整条内容，页面弹「覆盖 / 另存为新条目 / 放弃」三选。
+  最后写入者胜会静默吞掉别人刚写的东西，审核流又太重（用户明确否掉了这两个）。
+- **软删 + 回收站**：删节点只打 `deleted` 时间戳，连线保留，恢复时整条回来；30 天后作者不能再自己恢复，
+  control 可彻底删。彻底删才真删文件内容，这时才记进 `removedNodes`/`removedEdges` 让前端摘掉。
+- **增量同步**：每次改动 `rev` 自增。`removedNodes`/`removedEdges` 只留最近 500 条，
+  更早的被挤掉时把 `deltaFloor` 抬到被挤掉的最大 `rev`；`since < deltaFloor` 的请求直接回全量，
+  免得前端以为"没收到删除就是还在"。
+- **搜索按档排序而不是加权**：标签完全等于 1000、标签前缀 800、标签包含 600、标题 400、正文 200。
+  加权求和时正文多写几遍关键词就能反超标签，「优先匹配标签」会形同虚设。
+- **图库是本地文件**：`lib/cytoscape/cytoscape.min.js`（3.30.2，MIT，随包发布）。
+  没有联网加载，局域网断开也能用。
+- **布局坐标不上服务端**：节点的位置存在浏览器 IndexedDB（`knowledge_layout`），
+  同一个人下次打开还是那个样子；别人看到的是他们自己的排布。增量合并时已有节点坐标一律不动，
+  只有真正新增的节点才进布局计算 —— 否则每次有人改动所有人的图都会跳一下。
+- **Service Worker 的预留位**：`GET /api/knowledge/capabilities` 的 `sw` 与 `hints`
+  （`deltaParam`、`idempotencyHeader`、`scope`、`script`）就是将来 SW 的启动参数。
+  真加 SW 时只需三步：放一份 `knowledge-sw.js`、把 `Knowledge.SW_ENABLED` 改成 `true`
+  （`capabilities` 的 `sw` 随之变 true）、页面在拿到 `sw:true` 后用 `hints.scope` 去注册。
+  **不改任何已有端点**：`/graph?since=` 天然支持增量、`Idempotency-Key` 天然支持离线重放。
+
 ## Network（网络代理）
 | 端点 | 鉴权 | 用法 |
 |---|---|---|

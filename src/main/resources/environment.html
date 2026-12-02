@@ -990,7 +990,7 @@
                     hint: '剪贴板不可用时的降级方案（本页已内置）',
                     run: function (done) { done(typeof document.execCommand === 'function'); }
                 },
-                { id: 'serviceWorker', use: 'none', label: 'Service Worker', hint: '本项目没用；离线能力的前置', run: function (done) { done('serviceWorker' in navigator); } },
+                { id: 'serviceWorker', use: 'none', label: 'Service Worker', hint: '知识页预留了接口但还没启用；离线能力的前置', run: function (done) { done('serviceWorker' in navigator); } },
                 {
                     id: 'visibility',
                     use: 'dep',
