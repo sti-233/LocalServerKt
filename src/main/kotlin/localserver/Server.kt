@@ -6,6 +6,7 @@ import localserver.module.Chat.chatRoute
 import localserver.module.Control
 import localserver.module.Control.controlRoute
 import localserver.module.File.fileRoute
+import localserver.module.Knowledge.knowledgeRoute
 import localserver.module.Music.musicRoute
 import localserver.module.Network.network
 import localserver.module.Play
@@ -152,6 +153,7 @@ fun main() {
             terminalRoute()
             playRoute()
             prefsRoute()
+            knowledgeRoute()
             network()
         }
     }.start(wait = true)

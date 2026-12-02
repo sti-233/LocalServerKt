@@ -3,6 +3,7 @@ package localserver.module
 import localserver.serverIp
 import localserver.store.AlbumStore
 import localserver.store.AvatarStore
+import localserver.store.KnowledgeStore
 import localserver.store.MuteStore
 import localserver.store.PictureStore
 import localserver.store.ReportStore
@@ -430,6 +431,9 @@ object Control {
             step("avatars") { AvatarStore.renameUser(oldName, name) }
             step("ai") { localserver.utils.AiHistory.renameUser(oldName, name) }
             step("prefs") { Prefs.renameUser(oldName, name) }
+            // 知识点的作者/最后修改人也是名字：不改的话改名的人看不见自己写的条目
+            // （回收站按作者过滤），旧名字还会挂在"最后修改人"上，像是个已不存在的人。
+            step("knowledge") { KnowledgeStore.renameUser(oldName, name) }
         }
         // 手搓 JsonObject：migrated 是「步骤 → 统计」的两层 Map，用 Map<String, Any> 交给
         // kotlinx 会被拒（Any 没有序列化器）。这里每层都显式转成 JsonElement。
