@@ -8,10 +8,12 @@
     <script src="/resources/lib/theme.js"></script>
     <script src="/resources/lib/server-guard.js"></script>
     <link rel="stylesheet" href="/resources/lib/katex/katex.min.css">
+    <link rel="stylesheet" href="/resources/lib/lightbox.css">
     <script src="/resources/lib/katex/katex.min.js"></script>
     <script src="/resources/lib/katex/auto-render.min.js"></script>
     <script src="/resources/lib/marked/marked.min.js"></script>
     <script src="/resources/lib/idb-store.js"></script>
+    <script src="/resources/lib/lightbox.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -71,6 +73,19 @@
             color: var(--on-accent);
             border-bottom-right-radius: 4px;
         }
+        /* 用户消息里的图：单张按 200px 高，多张换行并排；点开走 Lightbox 看大图 */
+        .message.user .msg-img {
+            display: block;
+            max-width: 100%;
+            max-height: 200px;
+            border-radius: 8px;
+            object-fit: contain;
+            cursor: zoom-in;
+            background: rgba(0, 0, 0, .18);
+        }
+        .message.user .msg-img + .msg-img { margin-top: 6px; }
+        .message.user .msg-text { margin-top: 6px; }
+        .message.user .msg-img + .msg-text { margin-top: 6px; }
         /* AI 回答正文：取消气泡背景，直接排在页面上（.ai-text 只承载 markdown 排版） */
         .ai-text {
             font-size: 14px;
@@ -151,17 +166,22 @@
             padding: 8px 16px;
             border-radius: 8px;
         }
-        /* 底部输入栏：与 chat.html 的 inputbar 一致 */
+        /* 底部输入栏：与 chat.html 的 inputbar 一致。
+           外层竖排（缩略图条在输入行上方），真正的横向排布在 .input-row 里 */
         .inputbar {
             display: flex;
-            align-items: flex-end;
+            flex-direction: column;
             padding: 12px 16px;
             background: var(--card);
             border-top: 1px solid var(--border);
             flex-shrink: 0;
         }
-        .inputbar.inputbar > * + * { margin-left: 8px; }
-        .inputbar textarea {
+        .input-row {
+            display: flex;
+            align-items: flex-end;
+        }
+        .input-row > * + * { margin-left: 8px; }
+        .input-row textarea {
             flex: 1;
             min-width: 0;
             padding: 9px 12px;
@@ -195,6 +215,120 @@
         .inputbar button:disabled { background: var(--accent-soft-strong); cursor: not-allowed; }
         .inputbar button.ghost { background: var(--fill); color: var(--text); }
         .inputbar button.ghost:hover { background: var(--fill-strong); }
+        /* 附件按钮：同一套 .ghost 观感，只是压成方块、只放一个图标 */
+        .inputbar button.icon-only {
+            padding: 9px 12px;
+            line-height: 1;
+            font-size: 16px;
+        }
+        /* 已选图片的缩略图条：贴在输入框上方，空时整条不占位 */
+        .attach-strip {
+            display: none;
+            padding: 0 0 8px;
+            flex-wrap: wrap;
+        }
+        .attach-strip.show { display: flex; }
+        .attach-strip .attach-item {
+            position: relative;
+            margin: 0 8px 0 0;
+        }
+        .attach-strip img {
+            height: 56px;
+            width: 56px;
+            object-fit: cover;
+            border-radius: 8px;
+            border: 1px solid var(--border);
+            display: block;
+            background: var(--bg);
+        }
+        .attach-strip .attach-del {
+            position: absolute;
+            top: -6px;
+            right: -6px;
+            width: 18px;
+            height: 18px;
+            padding: 0;
+            border: none;
+            border-radius: 50%;
+            background: rgba(0, 0, 0, .62);
+            color: #fff;
+            font-size: 12px;
+            line-height: 18px;
+            text-align: center;
+            cursor: pointer;
+        }
+        /* ===== 从相册选图 =====
+           面板锚在 .inputbar 上（position:relative），底部对齐、向上展开；
+           遮罩点击即关，面板自身 stopPropagation。 */
+        .inputbar { position: relative; }
+        .pick-mask {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(0, 0, 0, .35);
+            z-index: 60;
+        }
+        .pick-mask.show { display: block; }
+        .pick-panel {
+            display: none;
+            position: absolute;
+            left: 12px;
+            right: 12px;
+            bottom: 100%;
+            margin-bottom: 8px;
+            z-index: 61;
+            max-height: 52vh;
+            flex-direction: column;
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            box-shadow: 0 8px 28px rgba(0, 0, 0, .22);
+            overflow: hidden;
+        }
+        .pick-panel.show { display: flex; }
+        .pick-head {
+            display: flex;
+            align-items: center;
+            padding: 10px 12px;
+            border-bottom: 1px solid var(--border);
+            flex-shrink: 0;
+        }
+        .pick-head .pick-title { font-size: 13px; font-weight: 600; }
+        .pick-head .pick-count { margin-left: 8px; font-size: 12px; color: var(--muted); }
+        .pick-head .pick-spacer { flex: 1; }
+        /* 顶格按钮要压过 .inputbar button 的 accent 底色 */
+        .pick-panel .pick-close,
+        .pick-panel .pick-send,
+        .pick-panel .pick-more {
+            padding: 5px 12px;
+            font-size: 12px;
+            border-radius: 6px;
+            border: 1px solid var(--border);
+            background: var(--fill);
+            color: var(--text);
+            cursor: pointer;
+        }
+        .pick-panel .pick-send { background: var(--accent); color: var(--on-accent); border-color: transparent; }
+        .pick-panel .pick-send:disabled { background: var(--accent-soft-strong); cursor: not-allowed; }
+        .pick-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px 12px; }
+        .pick-body .pick-empty { font-size: 13px; color: var(--muted); text-align: center; padding: 24px 0; }
+        .pick-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+            gap: 8px;
+        }
+        .pick-grid img {
+            width: 100%;
+            height: 76px;
+            object-fit: cover;
+            border-radius: 8px;
+            border: 2px solid transparent;
+            cursor: pointer;
+            display: block;
+            background: var(--bg);
+        }
+        .pick-grid img.sel { border-color: var(--accent); }
+        .pick-grid img.pending-img { opacity: .55; }
         .clear-btn {
             background: var(--fill);
             border: 1px solid var(--border);
@@ -638,8 +772,26 @@
                 <div class="message system">你好！我是 AI 助手，有什么可以帮你的？</div>
             </div>
             <footer class="inputbar">
-                <textarea id="msgInput" placeholder="输入消息…" rows="1"></textarea>
-                <button id="sendBtn" onclick="sendMessage()">发送</button>
+                <div class="attach-strip" id="attachStrip"></div>
+                <div class="input-row">
+                    <button type="button" id="pickBtn" class="ghost icon-only" title="从相册选图">🖼</button>
+                    <textarea id="msgInput" placeholder="输入消息…" rows="1"></textarea>
+                    <button id="sendBtn" onclick="sendMessage()">发送</button>
+                </div>
+                <div class="pick-mask" id="pickMask"></div>
+                <div class="pick-panel" id="pickPanel">
+                    <div class="pick-head">
+                        <span class="pick-title">我的相册</span>
+                        <span class="pick-count" id="pickCount">未选择</span>
+                        <span class="pick-spacer"></span>
+                        <button type="button" class="pick-more" id="pickMore">加载更多</button>
+                        <button type="button" class="pick-send" id="pickSend" disabled>确定</button>
+                        <button type="button" class="pick-close" id="pickClose">关闭</button>
+                    </div>
+                    <div class="pick-body" id="pickBody">
+                        <div class="pick-empty">加载中…</div>
+                    </div>
+                </div>
             </footer>
         </div>
     </div>
@@ -673,6 +825,8 @@
         let readonly = false;
         const msgInput = document.getElementById('msgInput');
         const sendBtn = document.getElementById('sendBtn');
+        const pickBtn = document.getElementById('pickBtn');
+        const attachStrip = document.getElementById('attachStrip');
         const debugPanel = document.getElementById('debugPanel');
         const debugLog = document.getElementById('debugLog');
         const debugCount = document.getElementById('debugCount');
@@ -778,7 +932,8 @@
                 h += (m.role || '') + '\u0001' + ((m.content || '').length) + '\u0001'
                     + ((m.reasoning_content || '').length) + '\u0001'
                     + ((m.tool_calls && m.tool_calls.length) || 0) + '\u0001'
-                    + (m.tool_call_id || '') + ';';
+                    + (m.tool_call_id || '') + '\u0001'
+                    + ((m.images && m.images.join('|')) || '') + ';';
             }
             return h;
         }
@@ -1151,6 +1306,182 @@
             msgInput.style.height = Math.min(msgInput.scrollHeight, 120) + 'px';
         });
 
+        /* 用户消息里的图点一下看大图。AI 页只读不存：save/edit 都关掉，
+           这里只是"看清原图"，不参与相册的保存/裁剪流程。
+           选图面板的缩略图**不挂** Lightbox：Lightbox 在 capture 阶段就
+           stopPropagation，挂上去以后单击只放大、选不中图片。 */
+        if (window.Lightbox) {
+            Lightbox.mount({ click: '.message.user .msg-img, .attach-strip img', save: false, edit: false });
+        }
+
+        /* ===== 随消息发图 =====
+           图片**只存引用**（`/album/img/<目录>/<文件名>`），字节等发送时才由服务端按当时身份读；
+           存档里也只存这行引用，否则一张图几 MB、一屏对话就能把 history_*.json 撑爆。
+           selectedRefs 即为「本条消息要发的图」，发送后清空。 */
+        let selectedRefs = [];
+
+        /* 存档里的引用是 `<目录>/<文件名>`（服务端归一后的形式，不带前缀），
+           `/album/list` 回的却是完整 `/album/img/...` 地址 —— 两种都可能出现在这里，
+           统一补前缀，否则历史消息里的图会被当相对路径请求到 /resources/ 下，整片裂图。 */
+        function imgUrlOf(ref) {
+            if (!ref) return '';
+            if (ref.indexOf('/') === 0 || ref.indexOf('http') === 0) return ref;
+            return '/album/img/' + ref;
+        }
+
+        function renderAttachStrip() {
+            attachStrip.innerHTML = '';
+            if (!selectedRefs.length) {
+                attachStrip.classList.remove('show');
+                return;
+            }
+            attachStrip.classList.add('show');
+            selectedRefs.forEach(function (ref, i) {
+                var box = document.createElement('div');
+                box.className = 'attach-item';
+                var img = document.createElement('img');
+                img.src = imgUrlOf(ref);
+                img.alt = '已选图片';
+                box.appendChild(img);
+                var del = document.createElement('button');
+                del.type = 'button';
+                del.className = 'attach-del';
+                del.title = '移除这张';
+                del.textContent = '×';
+                del.addEventListener('click', function () {
+                    selectedRefs.splice(i, 1);
+                    renderAttachStrip();
+                });
+                box.appendChild(del);
+                attachStrip.appendChild(box);
+            });
+        }
+
+        function clearAttachments() {
+            selectedRefs = [];
+            renderAttachStrip();
+        }
+
+        /* ---------- 相册选择面板 ---------- */
+        const pickMask = document.getElementById('pickMask');
+        const pickPanel = document.getElementById('pickPanel');
+        const pickBody = document.getElementById('pickBody');
+        const pickCount = document.getElementById('pickCount');
+        const pickSend = document.getElementById('pickSend');
+        const pickMore = document.getElementById('pickMore');
+        const MAX_PICK = 4;          // 与服务端 MAX_IMAGES_PER_MESSAGE 保持一致
+        let pickPage = 0;
+        let pickTotalPages = 1;
+        let pickLoading = false;
+
+        function updatePickCount() {
+            pickCount.textContent = selectedRefs.length
+                ? '已选 ' + selectedRefs.length + ' / ' + MAX_PICK
+                : '未选择';
+            pickSend.disabled = selectedRefs.length === 0;
+        }
+
+        function togglePickRef(ref) {
+            var at = selectedRefs.indexOf(ref);
+            if (at >= 0) {
+                selectedRefs.splice(at, 1);
+            } else {
+                if (selectedRefs.length >= MAX_PICK) {
+                    pickCount.textContent = '最多 ' + MAX_PICK + ' 张';
+                    return;
+                }
+                selectedRefs.push(ref);
+            }
+            // 选中态直接按当前集合重画，不必遍历比对
+            Array.prototype.forEach.call(pickBody.querySelectorAll('img[data-ref]'), function (el) {
+                if (selectedRefs.indexOf(el.getAttribute('data-ref')) >= 0) el.classList.add('sel');
+                else el.classList.remove('sel');
+            });
+            updatePickCount();
+        }
+
+        /* 一页相册图：ref 直接取服务端给的 /album/img/...，不在前端拼目录名 */
+        function paintPickPage(data, append) {
+            if (!append) pickBody.innerHTML = '';
+            var items = (data && data.items) || [];
+            if (!append && !items.length) {
+                pickBody.innerHTML = '<div class="pick-empty">相册里还没有图片。<br>先去「🖼 相册」上传并审核通过吧。</div>';
+            }
+            if (!items.length) return;
+            var grid = append ? pickBody.querySelector('.pick-grid') : null;
+            if (!grid) {
+                grid = document.createElement('div');
+                grid.className = 'pick-grid';
+                pickBody.appendChild(grid);
+            }
+            items.forEach(function (it) {
+                var ref = it.ref || ('/album/img/' + it.user + '/' + it.name);
+                var img = document.createElement('img');
+                img.src = ref;
+                img.loading = 'lazy';
+                img.decoding = 'async';
+                img.alt = it.name;
+                img.setAttribute('data-ref', ref);
+                if (it.pending) {
+                    img.classList.add('pending-img');
+                    img.title = '待审核';
+                }
+                if (selectedRefs.indexOf(ref) >= 0) img.classList.add('sel');
+                img.addEventListener('click', function () { togglePickRef(ref); });
+                grid.appendChild(img);
+            });
+            updatePickCount();
+        }
+
+        async function loadPickPage(page, append) {
+            if (pickLoading) return;
+            pickLoading = true;
+            try {
+                var resp = await fetch('/album/list?page=' + page + '&size=36');
+                if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                var data = await resp.json();
+                pickPage = data.page || page;
+                pickTotalPages = data.pages || 1;
+                pickMore.style.display = pickPage < pickTotalPages ? '' : 'none';
+                paintPickPage(data, append);
+            } catch (err) {
+                debugLogWrite('error', '[loadPickPage] 失败:', err);
+                if (!append) pickBody.innerHTML = '<div class="pick-empty">相册加载失败：' + (err.message || err) + '</div>';
+            } finally {
+                pickLoading = false;
+            }
+        }
+
+        function openPickPanel() {
+            if (readonly || isProcessing) return;
+            pickMask.classList.add('show');
+            pickPanel.classList.add('show');
+            pickPage = 0;
+            loadPickPage(1, false);
+        }
+
+        function closePickPanel() {
+            pickMask.classList.remove('show');
+            pickPanel.classList.remove('show');
+        }
+
+        pickBtn.addEventListener('click', openPickPanel);
+        document.getElementById('pickClose').addEventListener('click', closePickPanel);
+        pickMask.addEventListener('click', closePickPanel);
+        pickPanel.addEventListener('click', function (e) { e.stopPropagation(); });
+        pickMore.addEventListener('click', function () { loadPickPage(pickPage + 1, true); });
+        pickSend.addEventListener('click', function () {
+            if (!selectedRefs.length) return;
+            // 选好的图收进缩略图条，面板关掉；真正的发送仍走输入框/发送按钮，
+            // 这样"选了图但还没想好说什么"时不用被迫立刻发出去
+            renderAttachStrip();
+            closePickPanel();
+            msgInput.focus();
+        });
+        document.addEventListener('keydown', function (e) {
+            if (e.key === 'Escape' && pickPanel.classList.contains('show')) closePickPanel();
+        });
+
         chatContainer.addEventListener('scroll', () => {
             const threshold = 80;
             const distanceFromBottom = chatContainer.scrollHeight - chatContainer.scrollTop - chatContainer.clientHeight;
@@ -1182,12 +1513,37 @@
         /* 用户消息。ord 是"这是第几条用户消息"（0 基），回溯时按它指认服务端的消息；
            它由当前已渲染的用户消息数推出，历史回放与流式新消息都能得到正确序号。
            只读分享页不挂回溯按钮。 */
-        function appendUserMessage(text, rawTime) {
+        function appendUserMessage(text, rawTime, images) {
             const ord = chatContainer.querySelectorAll('.message.user').length;
             const div = document.createElement('div');
             div.className = 'message user';
-            div.textContent = text;
+            /* 有图时文字放子节点：气泡里要"图在上、字在下"，直接写 textContent 会把图冲掉。
+               只有文字时仍走 textContent，保持原来的换行与转义行为不变。 */
+            const imgs = Array.isArray(images) ? images.filter(Boolean) : [];
+            if (imgs.length) {
+                imgs.forEach(function (ref) {
+                    const im = document.createElement('img');
+                    im.className = 'msg-img';
+                    im.src = imgUrlOf(ref);
+                    im.alt = '图片';
+                    im.loading = 'lazy';
+                    im.decoding = 'async';
+                    /* 图没了/无权看（别人的相册、被删、分享页只读）就整块摘掉，
+                       别留一个破图标占着位置。存档里留着引用，日后恢复权限还能显示 */
+                    im.addEventListener('error', function () { im.remove(); });
+                    div.appendChild(im);
+                });
+                if (text) {
+                    const t = document.createElement('div');
+                    t.className = 'msg-text';
+                    t.textContent = text;
+                    div.appendChild(t);
+                }
+            } else {
+                div.textContent = text;
+            }
             div._rawText = text;
+            div._rawImages = imgs.slice();
             div._ord = ord;
             if (!readonly) {
                 const rw = document.createElement('button');
@@ -1218,9 +1574,16 @@
                     return r.json();
                 })
                 .then(function (data) {
-                    // 原文回填输入框，改一改就能重发
+                    // 原文回填输入框，改一改就能重发；这一条带的图也一并回填
                     msgInput.value = data.removed || div._rawText || '';
                     msgInput.style.height = 'auto';
+                    // 服务端回的图优先（那条消息可能刚被别的标签页改过），取不到就用页面上这条的
+                    var back = Array.isArray(data.images) ? data.images : [];
+                    if (!back.length) back = div._rawImages || [];
+                    selectedRefs = back.map(function (r) {
+                        return r.indexOf('/album/img/') === 0 ? r : '/album/img/' + r;
+                    }).slice(0, MAX_PICK);
+                    renderAttachStrip();
                     switchConversation(currentConvId);
                     msgInput.focus();
                     debugLogWrite('log', '[rewindTo] 回溯到第', ord, '条用户消息，剩余', data.count, '条');
@@ -1675,7 +2038,7 @@
             if (role === 'user') {
                 // 上一回合收尾：空步骤不留在页面上
                 if (ctx.unit) ctx.unit.pruneEmpty();
-                appendUserMessage(m.content || '', m.time);
+                appendUserMessage(m.content || '', m.time, m.images);
                 ctx.unit = null; // 用户发话，开始新的一轮
                 return;
             }
@@ -1806,12 +2169,15 @@
             // 只读分享页不能发消息：连事件源都不打开，服务端也就不会往别人的会话里写
             if (readonly || isProcessing) return;
             const text = msgInput.value.trim();
-            if (!text) return;
+            // 只发图不写字也行：有图就够了
+            const imgs = selectedRefs.slice();
+            if (!text && !imgs.length) return;
 
-            debugLogWrite('log', '[sendMessage] 用户发送:', text);
+            debugLogWrite('log', '[sendMessage] 用户发送:', text, '图片:', imgs.length);
 
             msgInput.value = '';
             msgInput.style.height = 'auto';
+            clearAttachments();
             isProcessing = true;
             sendBtn.disabled = false;
             /* 中断：处理中按钮变为"■ 停止"，点击即关闭 SSE（服务端检测断开并标记 interrupted） */
@@ -1819,7 +2185,7 @@
             sendBtn.onclick = stop;
             autoScrollEnabled = true;
 
-            appendUserMessage(text, '');
+            appendUserMessage(text, '', imgs);
 
             /* AI 回合单元：一轮里的思考 / 工具 / 回答各自成一步，按需挂入 */
             const unit = buildAiUnit();
@@ -1941,7 +2307,7 @@
                     const turnTime = new Date().toTimeString().slice(0, 5);
                     IdbStore.get(AI_CONV_STORE, convId).then(function (row) {
                         if (!row || !row.messages) return;   // 本地没副本就不用管，服务端那份是权威
-                        row.messages.push({role: 'user', content: text, time: turnTime});
+                        row.messages.push({role: 'user', content: text, time: turnTime, images: imgs.slice()});
                         row.messages.push({
                             role: 'assistant',
                             content: responseBuffer,
@@ -2049,6 +2415,10 @@
 
             var url = '/ai/chat?text=' + encodeURIComponent(text) +
                 (currentConvId ? '&conv=' + encodeURIComponent(currentConvId) : '');
+            // 每个 ref 一条 &images=，服务端 getAll 后逐个按权限校验
+            imgs.forEach(function (ref) {
+                url += '&images=' + encodeURIComponent(ref.replace(/^\/album\/img\//, ''));
+            });
             debugLogWrite('log', '[EventSource] 建立连接:', url);
             es = new EventSource(url);
 

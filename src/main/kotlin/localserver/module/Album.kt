@@ -187,26 +187,7 @@ object Album {
         get("/album/img/{user}/{name}") {
             val owner = call.parameters["user"].orEmpty()
             val name = call.parameters["name"].orEmpty()
-            if (owner.isEmpty() || !AlbumStore.IMAGE_NAME.matches(name) || ReportStore.isBanned(name)) {
-                return@get respondNotFound(call)
-            }
-            val ip = ipOf(call)
-            val control = Control.isControlIp(ip)
-            val myDir = AlbumStore.dirNameOf(me(call))
-            val file: File? = if (owner == AlbumStore.REVIEW) {
-                val pending = AlbumStore.pending().firstOrNull { it.name == name }
-                when {
-                    pending == null -> null
-                    // 待审图：提交者自己与 control 能看
-                    control || myDir in pending.users -> File(AlbumStore.reviewDir(), name)
-                    else -> null
-                }
-            } else {
-                when {
-                    owner == myDir || control -> File(File(AlbumStore.ROOT, owner), name)
-                    else -> null
-                }
-            }
+            val file = AlbumStore.fileFor(owner, name, me(call), Control.isControlIp(ipOf(call)))
             if (file == null || !file.isFile) return@get respondNotFound(call)
             // 文件名是内容寻址的（sha256），字节永不改变，可以长缓存
             call.response.header(HttpHeaders.CacheControl, "public, max-age=31536000, immutable")

@@ -24,7 +24,9 @@ data class AiMessage(
     /** 回答是否被中断（客户端断开/上游异常） */
     val interrupted: Boolean = false,
     /** 消息发出时间，格式 yyyy-MM-dd HH:mm:ss */
-    val time: String = ""
+    val time: String = "",
+    /** 随消息发的图片（`/album/img/<目录>/<文件名>` 引用）。发往模型时才读成 dataURL */
+    val images: List<String> = emptyList()
 )
 
 /** 一次工具调用（上游 delta.tool_calls 聚合后的结果） */

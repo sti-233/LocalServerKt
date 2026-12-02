@@ -147,6 +147,51 @@ class AiFeatureRouteTest {
         assertEquals(HttpStatusCode.BadRequest, badOrd.status)
     }
 
+    @Test
+    fun rewindReturnsImagesOfThatMessage() = testApplication {
+        // 回溯要把图引用一起还给前端：用户在输入框里改完再发，图不能丢
+        application { aiApp() }
+        val convId = "20260101_100000_abc005"
+        val msgs = listOf(
+            AiMessage(role = "user", content = "这张图里是什么", time = "2026-01-01 10:00:00",
+                images = listOf("tester/" + "a".repeat(64) + ".png", "tester/" + "b".repeat(64) + ".jpg")),
+            AiMessage(role = "assistant", content = "是一只猫", time = "2026-01-01 10:00:02")
+        )
+        AiHistory.save("tester", AiConversation(
+            id = convId, name = "带图会话", createdAt = "2026-01-01 10:00:00",
+            updatedAt = "2026-01-01 10:00:02", messages = msgs
+        ))
+        client.post("/ai/clear")
+
+        val resp = client.post("/ai/conversation/rewind") {
+            contentType(ContentType.Application.Json)
+            setBody(rewindBody(convId, 0))
+        }
+        assertEquals(HttpStatusCode.OK, resp.status)
+        val obj = json.parseToJsonElement(resp.bodyAsText()).jsonObject
+        assertEquals("这张图里是什么", obj["removed"]!!.jsonPrimitive.content)
+        val images = obj["images"]!!.jsonArray.map { it.jsonPrimitive.content }
+        assertEquals(2, images.size)
+        assertEquals("tester/" + "a".repeat(64) + ".png", images[0])
+        assertEquals(0, obj["count"]!!.jsonPrimitive.int)
+    }
+
+    @Test
+    fun rewindWithoutImagesReturnsEmptyArray() = testApplication {
+        // 没图的消息也必须回 images: []，前端可以直接 .length 用，不用判 undefined
+        application { aiApp() }
+        val convId = "20260101_100000_abc006"
+        AiHistory.save("tester", conversation(convId))
+        client.post("/ai/clear")
+
+        val resp = client.post("/ai/conversation/rewind") {
+            contentType(ContentType.Application.Json)
+            setBody(rewindBody(convId, 0))
+        }
+        val obj = json.parseToJsonElement(resp.bodyAsText()).jsonObject
+        assertTrue(obj["images"]!!.jsonArray.isEmpty())
+    }
+
     /* ==================== 匿名会话 ==================== */
 
     @Test

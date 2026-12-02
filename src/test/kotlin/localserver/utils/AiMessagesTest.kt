@@ -115,4 +115,34 @@ class AiMessagesTest {
         assertEquals(original.toolCalls!!.first().name, back.toolCalls!!.first().name)
         assertEquals(original.time, back.time)
     }
+
+    @Test
+    fun imagesSurviveRoundTrip() {
+        val original = AiMessage(
+            role = "user",
+            content = "看看这两张",
+            time = "2026-01-02 03:04:05",
+            images = listOf("tester/aaaa.png", "review/bbbb.jpg")
+        )
+        val back = original.toModelJson().toAiMessage()
+        assertEquals(listOf("tester/aaaa.png", "review/bbbb.jpg"), back.images)
+        assertEquals(original.content, back.content)
+    }
+
+    @Test
+    fun emptyImagesAreOmitted() {
+        // 没图的消息不该多出一个空数组：存档里每条消息都带 images:[] 会让文件明显变大
+        val json = AiMessage(role = "user", content = "你好").toModelJson()
+        assertNull(json["images"])
+    }
+
+    @Test
+    fun missingImagesFieldReadsAsEmpty() {
+        // 老存档没有这个字段，读出来必须是空列表而不是 null（前端直接 .length 用）
+        val json = buildJsonObject {
+            put("role", "user")
+            put("content", "老消息")
+        }
+        assertTrue(json.toAiMessage().images.isEmpty())
+    }
 }

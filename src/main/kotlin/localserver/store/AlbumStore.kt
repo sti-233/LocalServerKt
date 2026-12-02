@@ -45,6 +45,14 @@ object AlbumStore {
     /** 与聊天图同一份校验：64 位十六进制 + 短扩展名，顺带挡掉路径穿越 */
     val IMAGE_NAME = PictureStore.IMAGE_NAME
 
+    /** 扩展名 → mime（AI 发图要拼 dataURL；相册只存这几种，别的类型进不来） */
+    private val MIME = mapOf(
+        "png" to "image/png", "jpg" to "image/jpeg", "jpeg" to "image/jpeg",
+        "webp" to "image/webp", "gif" to "image/gif", "bmp" to "image/bmp", "avif" to "image/avif"
+    )
+
+    fun mimeOf(name: String): String? = MIME[name.substringAfterLast('.', "").lowercase()]
+
     /** 一页最多几张：控制面板要翻很多人的图，给大一点但仍要有上限 */
     const val MAX_PAGE_SIZE = 60
 
@@ -233,6 +241,34 @@ object AlbumStore {
 
     /** 我自己提交、还在审核中的图片 */
     fun pendingOf(user: String): List<Pending> = pending().filter { dirNameOf(user) in it.users }
+
+    /**
+     * 按「谁的请求」解析 `/album/img/<owner>/<name>` 对应的磁盘文件，看不到就是 null。
+     *
+     * 规则：自己的目录 + control 全部；审核区（`owner == REVIEW`）只给提交者与 control。
+     * 相册出图与 AI 发图共用这一处 —— 两处各写一份迟早会走偏，一处忘了判就会翻到别人的相册。
+     */
+    fun fileFor(owner: String, name: String, user: String?, control: Boolean): File? {
+        if (owner.isEmpty() || !IMAGE_NAME.matches(name) || ReportStore.isBanned(name)) return null
+        val myDir = user?.let { dirNameOf(it) }
+        val allowed = if (owner == REVIEW) {
+            control || (myDir != null && pending().any { it.name == name && myDir in it.users })
+        } else {
+            control || (myDir != null && owner == myDir)
+        }
+        return if (allowed) fileRaw(owner, name) else null
+    }
+
+    /**
+     * 只按目录名 + 文件名取已存在的图（不看黑名单之外的归属，也不判权限）。
+     *
+     * `owner` 必须是**净化后的目录名**或审核区伪用户名：否则 `..` 之类的片段能跑出 `cache/album/`。
+     */
+    fun fileRaw(owner: String, name: String): File? {
+        if (!IMAGE_NAME.matches(name) || ReportStore.isBanned(name)) return null
+        if (owner != REVIEW && owner != dirNameOf(owner)) return null
+        return File(File(ROOT, owner), name).takeIf { it.isFile }
+    }
 
     // ===== 提交 =====
 

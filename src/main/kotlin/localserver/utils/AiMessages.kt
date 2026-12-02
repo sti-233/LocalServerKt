@@ -38,7 +38,8 @@ fun JsonObject.toAiMessage(fallbackTime: String = ""): AiMessage {
         toolCallId = str("tool_call_id"),
         toolCalls = calls?.takeIf { it.isNotEmpty() },
         interrupted = (this["interrupted"] as? JsonPrimitive)?.booleanOrNull ?: false,
-        time = str("time")?.takeIf { it.isNotBlank() } ?: fallbackTime
+        time = str("time")?.takeIf { it.isNotBlank() } ?: fallbackTime,
+        images = (this["images"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList()
     )
 }
 
@@ -64,5 +65,6 @@ fun AiMessage.toModelJson(): JsonObject = buildJsonObject {
         }))
     }
     if (interrupted) put("interrupted", JsonPrimitive(true))
+    if (images.isNotEmpty()) put("images", JsonArray(images.map { JsonPrimitive(it) }))
     put("time", time)
 }

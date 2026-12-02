@@ -211,7 +211,10 @@ object AiHistory {
     fun summarize(conv: AiConversation): AiConversationSummary {
         val last = conv.messages.lastOrNull()
         val lastTime = last?.time?.takeIf { it.isNotBlank() } ?: conv.updatedAt
-        val preview = last?.content?.replace(Regex("\\s+"), " ")?.trim().orEmpty().take(MAX_PREVIEW_LENGTH)
+        // 只发了图（没有正文）时别让侧边栏显示成一条空预览
+        val preview = last?.content?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+            .ifBlank { if (last?.images?.isNotEmpty() == true) "[图片]" else "" }
+            .take(MAX_PREVIEW_LENGTH)
         return AiConversationSummary(
             id = conv.id,
             name = conv.name,

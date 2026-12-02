@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
 import localserver.lib.bilibili.Search
+import localserver.store.AlbumStore
 import localserver.types.AiConversation
 import localserver.types.AiConversationListResponse
 import localserver.types.AiConversationResponse
@@ -45,6 +46,9 @@ object Ai {
     private const val modelName = "agnes-3.0-flash"
     private const val baseUrl = "https://apihub.agnes-ai.com/v1/chat/completions"
     private const val apiKey = Secrets.agnesApiKey
+
+    /** 单条消息最多带几张图：再多上游 token 也吃不下，前端面板同样按这个数限制 */
+    private const val MAX_IMAGES_PER_MESSAGE = 4
 
     // 系统提示词：随每次请求发往模型（history 之前插入 system 消息）
     private const val systemPrompt = """你是 LocalServerKt 的 AI 助手，运行在局域网服务器上，默认用中文简洁回答，回答严格遵循Markdown和Latex规范要求。
@@ -101,6 +105,21 @@ object Ai {
         }
         return name?.takeIf { it.isNotBlank() } ?: ("ip_" + ip)
     }
+
+    /**
+     * 解析前端传来的图片引用（`?images=` 可重复，每项形如 `<目录>/<文件名>`）。
+     *
+     * 这里只做格式归一，**不判权限也不读盘**：引用会原样存进消息，等到真正发给模型时才
+     * 按当时的身份去 [AlbumStore.fileFor] 校验并读字节。存引用而不是 base64 是为了让
+     * 存档只多几百字节 —— 一屏对话里几张图就是几 MB，每条都内联会让 history_*.json 爆炸。
+     */
+    private fun parseImageRefs(raw: List<String>?): List<String> =
+        raw.orEmpty()
+            .flatMap { it.split(',') }
+            .map { it.trim().removePrefix("/album/img/").trim('/') }
+            .filter { it.count { c -> c == '/' } == 1 }
+            .distinct()
+            .take(MAX_IMAGES_PER_MESSAGE)
 
     // 新建一个会话（并落盘），返回其 id
     private fun newSessionFor(ip: String, name: String? = null): String {
@@ -243,10 +262,12 @@ object Ai {
             respondError(call, HttpStatusCode.NotFound, "Message not found.")
             return@post
         }
-        val removed = synchronized(messages) {
-            val text = messages[target].content
+        // 回溯要把这一条的图和正文一起还给前端：图是 `/album/img/...` 引用，几行字符串，重发时能直接带回去
+        val restored = synchronized(messages) {
+            val msg = messages[target]
+            val pair = msg.content to msg.images.filter { it.isNotBlank() }
             while (messages.size > target) messages.removeAt(messages.size - 1)
-            text
+            pair
         }
         // 内存会话由 persist 落盘（匿名会话自动跳过）；没有内存会话时直接改存档文件
         val session = sessions[clientIp]?.takeIf { it.id == id }
@@ -262,7 +283,8 @@ object Ai {
         call.respondText(
             json.encodeToString(buildJsonObject {
                 put("id", id)
-                put("removed", removed)
+                put("removed", restored.first)
+                put("images", JsonArray(restored.second.map { JsonPrimitive(it) }))
                 put("count", messages.size)
             }),
             contentType = ContentType.Application.Json
@@ -505,7 +527,8 @@ object Ai {
                 event = ServerSentEvent("heartbeat")
             }
             val text = call.parameters["text"]?.trim().orEmpty()
-            if (text.isEmpty()) {
+            val images = parseImageRefs(call.parameters.getAll("images"))
+            if (text.isEmpty() && images.isEmpty()) {
                 send(ServerSentEvent(event = "error", data = """{"error":"Message is empty."}"""))
                 close()
                 return@sse
@@ -517,7 +540,7 @@ object Ai {
             val history = session.messages
 
             synchronized(history) {
-                history.add(AiMessage(role = "user", content = text, time = Time.getCurrentTimeWithDate()))
+                history.add(AiMessage(role = "user", content = text, time = Time.getCurrentTimeWithDate(), images = images))
                 // 首条用户消息自动作为会话名（用户自定义过名字的会话不再自动改名）
                 if (!session.custom && session.messages.size == 1) {
                     val auto = AiHistory.autoName(text)
@@ -583,7 +606,12 @@ object Ai {
                         put("role", "system")
                         put("content", systemPrompt)
                     })
-                    synchronized(history) { history.toModelMessages() }.forEach(::add)
+                    synchronized(history) {
+                        history.toModelMessages(
+                            user = userNameOf(clientIp),
+                            control = Control.isControlIp(clientIp)
+                        )
+                    }.forEach(::add)
                 })
                 put("temperature", 0.7)
                 put("max_tokens", 65536)
@@ -1330,7 +1358,12 @@ fun JsonObject.getString(key: String): String? = (this[key] as? JsonPrimitive)?.
 // <- 改：工具调用轮需要回传 tool_calls 与 tool_call_id
 // <- 改：会话消息改为存档格式 AiMessage，这里做一次转换
 // <- 修：带 tools 请求时上游要求 arguments 必须是 JSON 对象，空串/非法/非对象值归一为 "{}"
-private fun List<AiMessage>.toModelMessages(): JsonArray =
+// 图片按「当前请求方」的权限解析：别人的相册图这里读不出来，等于没发
+// （internal 而非 private：图片分支的权限与 dataURL 拼装值得单测，见 AiModelMessagesTest）
+internal fun List<AiMessage>.toModelMessages(
+    user: String? = null,
+    control: Boolean = false
+): JsonArray =
     buildJsonArray {
         // 去掉"带 tool_calls 的 assistant 后没有紧跟 tool 结果"的悬空消息
         val clean = mutableListOf<AiMessage>()
@@ -1369,10 +1402,32 @@ private fun List<AiMessage>.toModelMessages(): JsonArray =
                 })
             }
             val toolCallId = msg.toolCallId
-            if (content.isEmpty() && calls == null && toolCallId == null) return@forEach
+            // 图片按「当前请求方」的权限解析：别人的相册图这里读不出来，等于没发
+            val parts = msg.images.mapNotNull { ref ->
+                val (owner, name) = ref.split('/', limit = 2).takeIf { it.size == 2 } ?: return@mapNotNull null
+                val file = AlbumStore.fileFor(owner, name, user, control) ?: return@mapNotNull null
+                val mime = AlbumStore.mimeOf(name) ?: return@mapNotNull null
+                val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@mapNotNull null
+                if (bytes.isEmpty() || bytes.size > AlbumStore.MAX_BYTES) return@mapNotNull null
+                buildJsonObject {
+                    put("type", "image_url")
+                    put("image_url", buildJsonObject {
+                        put("url", "data:$mime;base64," + java.util.Base64.getEncoder().encodeToString(bytes))
+                    })
+                }
+            }
+            if (content.isEmpty() && calls == null && toolCallId == null && parts.isEmpty()) return@forEach
             add(buildJsonObject {
                 put("role", role)
-                put("content", content)
+                if (parts.isEmpty()) put("content", content)
+                else put("content", buildJsonArray {
+                    // 文本在前、图片在后：上游对 parts 顺序不敏感，但"先读问题再看图"更符合预期
+                    if (content.isNotEmpty()) add(buildJsonObject {
+                        put("type", "text")
+                        put("text", content)
+                    })
+                    parts.forEach(::add)
+                })
                 calls?.let { put("tool_calls", it) }
                 toolCallId?.let { put("tool_call_id", it) }
             })
