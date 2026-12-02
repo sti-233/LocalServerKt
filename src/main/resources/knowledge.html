@@ -1045,6 +1045,8 @@
     // 用 \n 交给它渲染，断行位置就完全可控。
     var NODE_FONT = '11px "Helvetica Neue", Helvetica, Arial, sans-serif';
     var TEXT_MAX_W = 130, PAD_X = 11, PAD_Y = 7, LINE_H = 15, MAX_LINES = 3;
+    // 首次自适应的最大倍率：节点少时布局会 fit 到很夸张的比例
+    var FIT_MAX_ZOOM = 1.4;
     var measureCtx = null;
     function textWidth(s) {
         if (!measureCtx) {
@@ -1192,6 +1194,28 @@
         if (missing) {
             S.cy.one('layoutstop', savePositions);
             setTimeout(savePositions, 700);
+            // 首次进来没有记忆的视角：布局会 fit 到装满画布，节点少的时候（比如五六个）
+            // 能放大到 3 倍多，一屏就两个大方块。给自适应结果压一个上限，
+            // 只在这一次生效——之后无论是用户缩放还是落盘还原，都不再动它。
+            if (!keepCam) {
+                // cose 在 animate:false 时是同步跑完的，所以构造返回时已经 fit 过了；
+                // 再挂 layoutstop 只是为了兜住异步布局的浏览器，两处都做，clamp 只做一次。
+                var clamped = false;
+                var clampOnce = function () {
+                    if (clamped || !S.cy || S.camLock) return;
+                    clamped = true;
+                    var z = S.cy.zoom();
+                    if (z > FIT_MAX_ZOOM) {
+                        S.camLock = true;
+                        S.cy.zoom(FIT_MAX_ZOOM);
+                        S.cy.center();
+                        S.cam = camOf();
+                        S.camLock = false;
+                    }
+                };
+                S.cy.one('layoutstop', clampOnce);
+                clampOnce();
+            }
         }
         S.cy.on('dragfree', 'node', function () {
             var n = this, p = n.position();
