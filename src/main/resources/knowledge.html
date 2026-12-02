@@ -658,6 +658,7 @@
         ws: null, wsRetry: 0, wsTimer: null,
         cy: null,
         cam: null,        // 图谱上次的视角 {zoom,x,y}，重建实例时还原
+        savedCam: null,   // 上次退出前落盘的视角，刷新后从这里接着看
         layout: {},       // id -> {x, y}，只存本机
         bodies: {},       // id -> {version, body}，详情/编辑用的正文缓存
         detailCam: null,  // 进详情前的图谱视角 {zoom,x,y}，退出时还原
@@ -864,10 +865,22 @@
 
     // ===== 布局（只存本机）=====
     function loadLayout() {
-        return IdbStore.kvGet('knowledge_layout').then(function (v) {
-            S.layout = (v && typeof v === 'object') ? v : {};
+        // 坐标与视角一起读：都是「这个人自己的图谱记忆」，分两次读没意义
+        return Promise.all([
+            IdbStore.kvGet('knowledge_layout'),
+            IdbStore.kvGet('knowledge_cam')
+        ]).then(function (r) {
+            S.layout = (r[0] && typeof r[0] === 'object') ? r[0] : {};
+            var c = r[1];
+            if (c && typeof c.zoom === 'number' && isFinite(c.zoom) && c.zoom > 0) S.savedCam = c;
         });
     }
+    // 视角（缩放 + 平移）落盘：刷新、换标签页回来都接着上次的倍率看，
+    // 而不是每次都被布局重算拖回自适应大小。
+    var persistCam = debounce(function () {
+        if (!S.cam) return;
+        IdbStore.kvSet('knowledge_cam', S.cam, 180 * 24 * 3600 * 1000);
+    }, 700);
     var persistLayout = debounce(function () {
         var slim = {};
         var n = 0;
@@ -1023,17 +1036,85 @@
         return v || fallback;
     }
 
+    // 节点尺寸：自适应长度的圆角矩形。
+    // 不用 Cytoscape 的 'width: label' —— 它返回的是纯文字宽，不把内边距算进去，
+    // 结果节点被压成文字那么窄的一条。这里先用 canvas 量出文字像素宽，再自己加内边距。
+    //
+    // 折行也自己做：Cytoscape 的 text-wrap/text-max-width 在宽度由 data 映射时不肯断行，
+    // 长标题会满出框外（实测 152px 的框里画了 249px 的字）。所以按像素宽贪心断好，
+    // 用 \n 交给它渲染，断行位置就完全可控。
+    var NODE_FONT = '11px "Helvetica Neue", Helvetica, Arial, sans-serif';
+    var TEXT_MAX_W = 130, PAD_X = 11, PAD_Y = 7, LINE_H = 15, MAX_LINES = 3;
+    var measureCtx = null;
+    function textWidth(s) {
+        if (!measureCtx) {
+            var cv = document.createElement('canvas');
+            measureCtx = cv.getContext('2d');
+            measureCtx.font = NODE_FONT;
+        }
+        return measureCtx.measureText(String(s || '')).width;
+    }
+    // 切成断行单元：中文/日文/标点每字一个，连续的西文字母数字算一个词，避免把单词劈开
+    function wrapTitle(title) {
+        var s = String(title || '');
+        if (!s) return [''];
+        if (textWidth(s) <= TEXT_MAX_W) return [s];
+        var tokens = s.match(/[A-Za-z0-9_.'′″+\-]+|\s+|[\s\S]/g) || [];
+        var lines = [], cur = '';
+        for (var i = 0; i < tokens.length; i++) {
+            var t = tokens[i];
+            // 行首的空格丢掉，行尾的留给下一行判断
+            if (!cur && /^\s+$/.test(t)) continue;
+            if (cur && textWidth(cur + t) > TEXT_MAX_W) {
+                lines.push(cur.replace(/\s+$/, ''));
+                cur = /^\s+$/.test(t) ? '' : t;
+                if (lines.length >= MAX_LINES) break;
+            } else {
+                cur += t;
+            }
+        }
+        if (lines.length < MAX_LINES && cur) lines.push(cur.replace(/\s+$/, ''));
+        // 兜底：还是超宽（单字比整行还宽之类）就硬裁，别让框无限长
+        lines = lines.map(function (l) {
+            while (l.length > 1 && textWidth(l) > TEXT_MAX_W) l = l.slice(0, -1);
+            return l;
+        });
+        return lines.length ? lines : [s];
+    }
+    function nodeBox(title, deg) {
+        var lines = wrapTitle(title);
+        var widest = 0;
+        for (var i = 0; i < lines.length; i++) widest = Math.max(widest, textWidth(lines[i]));
+        // 枢纽节点（连接多的）略高一点，一眼能看出哪些是主干
+        var extra = deg >= 3 ? 4 : 0;
+        return {
+            label: lines.join('\n'),
+            w: Math.round(widest + PAD_X * 2),
+            h: Math.round(lines.length * LINE_H + PAD_Y * 2 + extra)
+        };
+    }
+
     function renderGraph() {
         if (!window.cytoscape) return;
         var nodes = aliveNodes();
         $('graphEmpty').style.display = nodes.length ? 'none' : 'block';
         if (!nodes.length) { if (S.cy) { S.cy.destroy(); S.cy = null; } return; }
 
+            // 节点渲染成「自适应长度的圆角矩形」：Cytoscape 的 round-rectangle + 自动宽度
+            // （'label'）会按标签实际像素宽撑开，短标题不会留一圈空白，长标题由 text-max-width 折行。
+            // 高度按连接数略微加高（枢纽节点还是显得重一些），宽度一律交给标签决定。
         var els = [];
         var missing = false;
         nodes.forEach(function (n) {
             var p = S.layout[n.id];
-            var el = { data: { id: n.id, label: n.title, deg: degreeOf(n.id) } };
+            var deg = degreeOf(n.id);
+            var box = nodeBox(n.title, deg);
+            var el = {
+                data: {
+                    id: n.id, label: box.label, deg: deg,
+                    bw: box.w, bh: box.h
+                }
+            };
             if (p && typeof p.x === 'number') el.position = { x: p.x, y: p.y };
             else missing = true;
             els.push(el);
@@ -1052,9 +1133,9 @@
         var border = themeColor('--border', '#e4e7f0');
 
         if (S.cy) { S.cy.destroy(); S.cy = null; }
-        // 别人改了点东西会重建实例，实例一换视角就归零了。
-        // 留着上一次的视角，重建后盖回去（首次进来 keepCam 为 null，保持自适应布局的结果）。
-        var keepCam = S.cam;
+        // 上一次的视角：本次会话里重建过实例就用手上这份，否则用刷新前落盘的那份。
+        // 首次进来两份都没有，保持自适应布局的结果。
+        var keepCam = S.cam || S.savedCam;
         S.cy = cytoscape({
             container: $('cy'),
             elements: els,
@@ -1063,20 +1144,25 @@
                 {
                     selector: 'node',
                     style: {
+                        'shape': 'round-rectangle',
+                        // 宽高由 renderGraph 里按标签像素宽现算（data(bw)/data(bh)），
+                        // 不是 Cytoscape 的 'label'：那个不回加内边距，会把节点压成一条。
+                        'width': 'data(bw)',
+                        'height': 'data(bh)',
                         'background-color': card,
                         'border-width': 1.5,
                         'border-color': border,
                         'label': 'data(label)',
                         'color': text,
                         'font-size': 11,
-                        'text-wrap': 'ellipsis',
-                        'text-max-width': 96,
+                        'text-wrap': 'wrap',
+                        'text-max-width': 130,
+                        'line-height': 1.35,
                         'text-valign': 'center',
                         'text-halign': 'center',
-                        'width': 'mapData(deg, 0, 6, 34, 62)',
-                        'height': 'mapData(deg, 0, 6, 34, 62)',
                         'text-outline-width': 0,
-                        'padding': 4
+                        // 圆角半径：太小像方块，太大会被当成胶囊；7px 在这个高度上像一张小卡片
+                        'corner-radius': 7
                     }
                 },
                 { selector: 'node[deg >= 3]', style: { 'background-color': themeColor('--accent-soft', '#e9efff') } },
@@ -1125,7 +1211,11 @@
         // 之后视角的任何变化都记着，重建时才有东西可还原。
         // 用 viewport 而不是 zoom/dragpan 两个事件：滚轮缩放、拖拽平移、程序化 center 都能收到，
         // 只在 zoom 上记会出现「缩放记住了、平移还停在布局给的位置」。
-        S.cy.on('viewport', function () { if (!S.camLock) S.cam = camOf(); });
+        S.cy.on('viewport', function () {
+            if (S.camLock) return;
+            S.cam = camOf();
+            if (S.cam) persistCam(); // 顺手落盘，刷新后按这个倍率回来
+        });
 
         updateHint();
     }
@@ -1321,19 +1411,28 @@
         var p = S.cy.pan();
         return { zoom: S.cy.zoom(), x: p.x, y: p.y };
     }
+    var CAM_MS = 220;
     function applyCam(c, animate) {
         if (!S.cy || !c) return;
-        // 还原过程中会触发 zoom 事件，若让它顺手写回 S.cam，
-        // 记下的就是「还原到一半」的视角（pan 还是布局给的那个），下一次还原就越来越偏。
+        // 还原过程中会触发 viewport 事件，若让它顺手写回 S.cam，
+        // 记下的就是「还原到一半」的视角（pan 还是动画中间帧），下一次还原就越来越偏。
+        // 动画是异步的，锁必须挂到动画结束才放，否则 220ms 里的中间帧照样会写进去、还会被落盘。
+        // Cytoscape 的 animate() 返回的是集合本身（没有 promise 可等），按 duration 放锁即可。
         S.camLock = true;
+        var done = function () {
+            S.cam = { zoom: c.zoom, x: c.x, y: c.y };
+            S.camLock = false;
+            persistCam();
+        };
         if (animate) {
-            S.cy.animate({ zoom: c.zoom, pan: { x: c.x, y: c.y } }, { duration: 220 });
+            clearTimeout(S.camTimer);
+            S.cy.animate({ zoom: c.zoom, pan: { x: c.x, y: c.y } }, { duration: CAM_MS });
+            S.camTimer = setTimeout(done, CAM_MS + 80);
         } else {
             S.cy.zoom(c.zoom);
             S.cy.pan({ x: c.x, y: c.y });
+            done();
         }
-        S.cam = { zoom: c.zoom, x: c.x, y: c.y };
-        S.camLock = false;
     }
 
     function closeDetail() {
