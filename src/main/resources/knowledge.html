@@ -136,26 +136,88 @@
 
         .empty { color: var(--muted); font-size: 13.5px; padding: 40px 4px; text-align: center; line-height: 1.7; }
 
-        /* ===== 右侧抽屉（详情 / 编辑）===== */
+        /* ===== 全屏面板（详情 / 编辑）=====
+           铺满图谱区，但顶栏与页签留着：随时能切去搜索或新建，不用先退出来。
+           盖的是 .main（position:relative）这一层，所以 left/right/top/bottom 都写 0。 */
         .drawer {
-            position: absolute; top: 0; right: 0; bottom: 0; width: min(560px, 100%);
-            background: var(--card); border-left: 1px solid var(--border);
-            display: none; flex-direction: column; box-shadow: -4px 0 20px rgba(0,0,0,.10);
+            position: absolute; top: 0; right: 0; bottom: 0; left: 0;
+            background: var(--bg); display: none; flex-direction: column;
             z-index: 20;
         }
         .drawer.on { display: flex; }
         .drawer header {
-            display: flex; align-items: center; padding: 14px 18px;
+            display: flex; align-items: center; padding: 12px 18px;
             border-bottom: 1px solid var(--border); flex: 0 0 auto;
+            background: var(--card);
         }
         .drawer header .spacer { margin-left: auto; }
         .drawer header > * + * { margin-left: 8px; }
-        .drawer .body { flex: 1; overflow-y: auto; padding: 16px 18px 32px; }
+        .drawer .body { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 18px 40px; }
         .drawer footer {
             padding: 12px 18px; border-top: 1px solid var(--border); flex: 0 0 auto;
-            display: flex; flex-wrap: wrap;
+            display: flex; flex-wrap: wrap; background: var(--card);
         }
         .drawer footer > * + * { margin-left: 8px; }
+        /* 铺满之后一行会太长：正文限制在一个读得下去的最大宽度里并居中 */
+        .sheetInner { max-width: 860px; margin: 0 auto; }
+
+        /* ===== 编辑器：单栏 + 写/预览切换 ===== */
+        /* 编辑器自己滚不了（要滚的是 textarea / 预览），所以这里 overflow:hidden，
+           高度靠 .editorInner 的 flex:1 撑满；写 height:100% 会算进上层 padding，底部会多出一截。 */
+        .drawer .body.editorBody { overflow: hidden; display: flex; flex-direction: column; padding-bottom: 18px; }
+        .editorInner { width: 100%; max-width: 980px; margin: 0 auto; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+        .field.grow { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-bottom: 0; }
+        .edHead { display: flex; align-items: center; margin-bottom: 6px; }
+        .edHead > * + * { margin-left: 10px; }
+        .edHead label { margin-bottom: 0; }
+
+        .seg { display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+        .seg .segBtn {
+            font-family: inherit; font-size: 12.5px; padding: 5px 13px; border: none;
+            background: var(--card); color: var(--muted); cursor: pointer;
+        }
+        .seg .segBtn.on { background: var(--accent); color: var(--on-accent); }
+
+        /* 工具条：给不会写 Markdown 的人用的，点一下就把记号插到光标处 */
+        .mdbar { display: flex; flex-wrap: wrap; align-items: center; padding-bottom: 2px; flex: 0 0 auto; }
+        .mdbar .mdbtn {
+            font-family: inherit; font-size: 12.5px; min-width: 30px; height: 28px;
+            padding: 0 8px; border: 1px solid var(--border); background: var(--card);
+            color: var(--text); border-radius: 6px; cursor: pointer;
+            margin: 0 6px 6px 0; line-height: 1;
+        }
+        .mdbar .mdbtn:hover { border-color: var(--accent); color: var(--accent); }
+        .mdbar .mdsep { width: 1px; height: 16px; background: var(--border); margin: 0 8px 6px 2px; }
+
+        #fBody, #preview { flex: 1; min-height: 0; }
+        #fBody { resize: none; line-height: 1.7; }
+        /* 标题/标签两格固定高度，只有正文那格吃掉剩余空间。
+           注意 .editornInner > .field 与 .field.grow 特异性相同，必须用更强的选择器
+           把 grow 那格抢回来，否则它也会被压成 flex:0 0 auto、正文只剩一行高。 */
+        .editorInner > .field { flex: 0 0 auto; }
+        .editorInner > .field.grow { flex: 1 1 auto; }
+        .edHead { flex: 0 0 auto; }
+        #preview {
+            display: none; overflow-y: auto;
+            border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px;
+            background: var(--card);
+        }
+        #editor.previewing #fBody { display: none; }
+        #editor.previewing #preview { display: block; }
+
+        /* 语法速查 */
+        .syn > div {
+            display: flex; align-items: baseline; padding: 6px 0;
+            border-top: 1px solid var(--border); font-size: 12.5px; line-height: 1.6;
+        }
+        .syn > div:first-child { border-top: none; }
+        .syn code {
+            flex: 0 0 auto; min-width: 148px; margin-right: 12px;
+            background: var(--accent-soft); color: var(--accent);
+            padding: 1px 6px; border-radius: 4px; font-size: 12px;
+        }
+        .syn span { color: var(--muted); }
+        .syn span code { background: none; color: var(--muted); padding: 0; min-width: 0; margin: 0; }
 
         button.btn {
             font-family: inherit; font-size: 13px; padding: 8px 14px; border-radius: 8px;
@@ -203,8 +265,10 @@
         .field { margin-bottom: 16px; }
         .field label { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 6px; }
         .field .hint { font-size: 11.5px; color: var(--muted); margin-top: 6px; line-height: 1.5; }
+        /* 正文框高度由编辑器那套 flex 决定（撑满剩余空间），所以这里关掉手动拖拽把手：
+           拖一下就会和 flex 抢高度，把预览/工具条挤出屏幕。 */
         textarea#fBody {
-            min-height: 260px; resize: vertical; line-height: 1.65;
+            min-height: 140px; resize: none; line-height: 1.65;
             font-family: Consolas, "Courier New", "Microsoft YaHei", monospace; font-size: 13.5px;
         }
         .tagEditor {
@@ -265,8 +329,12 @@
         /* 窄屏：图收纳成一个可选标签，默认落在列表/搜索上（手机上点节点很难） */
         @media (max-width: 720px) {
             .topbar h1 { font-size: 16px; }
-            .drawer { width: 100%; }
             #q { max-width: none; }
+            /* 铺满之后本来就没有「宽度」可调，这里只剩内边距要收一收 */
+            .drawer .body { padding: 14px 12px 28px; }
+            .drawer header, .drawer footer { padding-left: 12px; padding-right: 12px; }
+            .syn > div { display: block; }
+            .syn code { display: inline-block; min-width: 0; margin: 0 0 2px; }
         }
     </style>
 </head>
@@ -313,54 +381,116 @@
         <div class="list" id="trashList" style="padding-top:14px"></div>
     </div>
 
-    <!-- 详情抽屉 -->
+    <!-- 详情（铺满图谱区） -->
     <div class="drawer" id="detail">
         <header>
+            <button class="iconbtn" id="detailClose" title="返回图谱">←</button>
             <strong style="font-size:15px">知识点</strong>
-            <div class="spacer"></div>
-            <button class="iconbtn" id="detailClose" title="关闭">✕</button>
-        </header>
-        <div class="body" id="detailBody"></div>
-        <footer>
+            <div class="spacer" style="margin-left:auto"></div>
             <button class="btn primary" id="btnEdit">编辑</button>
             <button class="btn" id="btnLink">连线</button>
             <button class="btn danger" id="btnDelete">删除</button>
-        </footer>
-    </div>
-
-    <!-- 编辑抽屉 -->
-    <div class="drawer" id="editor">
-        <header>
-            <strong style="font-size:15px" id="editorTitle">新知识点</strong>
-            <div class="spacer"></div>
-            <button class="iconbtn" id="editorClose" title="关闭">✕</button>
         </header>
         <div class="body">
-            <div class="field">
-                <label>标题</label>
-                <input type="text" id="fTitle" maxlength="120" placeholder="一句话说清这是什么">
+            <div class="sheetInner" id="detailBody"></div>
+        </div>
+    </div>
+
+    <!-- 编辑（铺满图谱区，单栏：写 / 预览 二选一） -->
+    <div class="drawer" id="editor">
+        <header>
+            <button class="iconbtn" id="editorClose" title="关闭">✕</button>
+            <strong style="font-size:15px" id="editorTitle">新知识点</strong>
+            <div class="spacer" style="margin-left:auto"></div>
+            <div class="seg">
+                <button class="segBtn on" id="modeWrite" data-mode="write">写</button>
+                <button class="segBtn" id="modePreview" data-mode="preview">预览</button>
             </div>
-            <div class="field">
-                <label>标签<span class="hint" style="display:inline;margin-left:6px">回车或逗号添加，搜索时优先匹配这里</span></label>
-                <div class="tagEditor" id="tagEditor">
-                    <input type="text" id="fTag" placeholder="添加标签…" autocomplete="off">
+        </header>
+        <div class="body editorBody">
+            <div class="editorInner">
+                <div class="field">
+                    <label>标题</label>
+                    <input type="text" id="fTitle" maxlength="120" placeholder="一句话说清这是什么">
                 </div>
-                <div class="suggest" id="tagSuggest"></div>
-            </div>
-            <div class="field">
-                <label>正文<span class="hint" style="display:inline;margin-left:6px">支持轻量 Markdown 与 $公式$</span></label>
-                <textarea id="fBody" placeholder="正文…"></textarea>
-                <div class="hint" id="bodyCount"></div>
-            </div>
-            <div class="field">
-                <label>预览</label>
-                <div class="prose" id="preview" style="border:1px solid var(--border);border-radius:8px;padding:12px 14px;min-height:60px"></div>
+                <div class="field">
+                    <label>标签<span class="hint" style="display:inline;margin-left:6px">回车或逗号添加，搜索时优先匹配这里</span></label>
+                    <div class="tagEditor" id="tagEditor">
+                        <input type="text" id="fTag" placeholder="添加标签…" autocomplete="off">
+                    </div>
+                    <div class="suggest" id="tagSuggest"></div>
+                </div>
+
+                <div class="field grow">
+                    <div class="edHead">
+                        <label>正文</label>
+                        <div class="spacer" style="margin-left:auto"></div>
+                        <span class="hint" id="bodyCount" style="margin-top:0"></span>
+                        <button class="btn" id="btnSyntaxHelp" title="常用写法速查"
+                                style="padding:4px 10px;font-size:12px">语法速查</button>
+                    </div>
+
+                    <!-- 工具条：包一层 / 往光标处插记号 -->
+                    <div class="mdbar" id="mdbar">
+                        <button class="mdbtn" data-md="bold" title="粗体 Ctrl+B"><b>B</b></button>
+                        <button class="mdbtn" data-md="italic" title="斜体 Ctrl+I"><i>I</i></button>
+                        <button class="mdbtn" data-md="strike" title="删除线"><s>S</s></button>
+                        <button class="mdbtn" data-md="code" title="行内代码">&lt;/&gt;</button>
+                        <span class="mdsep"></span>
+                        <button class="mdbtn" data-md="h2" title="二级标题">H</button>
+                        <button class="mdbtn" data-md="h3" title="三级标题" style="font-size:11px">H₃</button>
+                        <button class="mdbtn" data-md="ul" title="无序列表">•</button>
+                        <button class="mdbtn" data-md="ol" title="有序列表">1.</button>
+                        <button class="mdbtn" data-md="quote" title="引用">❝</button>
+                        <button class="mdbtn" data-md="hr" title="分隔线">―</button>
+                        <span class="mdsep"></span>
+                        <button class="mdbtn" data-md="link" title="链接">🔗</button>
+                        <button class="mdbtn" data-md="table" title="表格">▦</button>
+                        <button class="mdbtn" data-md="src" title="代码块">{ }</button>
+                        <span class="mdsep"></span>
+                        <button class="mdbtn" data-md="mitex" title="行内公式">$x$</button>
+                        <button class="mdbtn" data-md="matex" title="独立公式（可多行）">$$</button>
+                    </div>
+
+                    <textarea id="fBody" placeholder="正文…回车换行，工具栏的按钮会直接把记号插到光标处"></textarea>
+                    <div class="prose" id="preview"></div>
+                </div>
             </div>
         </div>
         <footer>
             <button class="btn primary" id="btnSave">保存</button>
             <button class="btn" id="editorCancel">取消</button>
         </footer>
+    </div>
+</div>
+
+<!-- 语法速查 -->
+<div class="modal" id="syntaxModal">
+    <div class="box" style="max-width:620px">
+        <header>常用写法速查</header>
+        <div class="body">
+            <p style="margin-top:0;font-size:12.5px;color:var(--muted);line-height:1.6">
+                下面左边的写法，上面工具栏按钮能直接插；照着改文字就行。表格和公式不要求背下来。
+            </p>
+            <div class="syn">
+                <div><code># 标题</code><span>一到三级标题，越写越多 # 越小</span></div>
+                <div><code>**加粗**</code><span>文字前后各两个星号</span></div>
+                <div><code>*斜体*</code><span>前后各一个星号</span></div>
+                <div><code>~~删除线~~</code><span>前后各两个波浪号</span></div>
+                <div><code>`行内代码`</code><span>反引号，英文输入法下 Esc 下面那个键</span></div>
+                <div><code>- 列表项</code><span>减号加空格；有序列表写 <code>1. </code></span></div>
+                <div><code>&gt; 引用</code><span>大于号加空格</span></div>
+                <div><code>[文字](https://…)</code><span>只有 http/https 链接会变成可点的</span></div>
+                <div><code>| 列1 | 列2 |</code><span>表格：第一行表头，第二行写 <code>| --- | --- |</code></span></div>
+                <div><code>$E=mc^2$</code><span>行内公式，跟文字排在同一行</span></div>
+                <div><code>$$…$$</code><span>独立公式，单独占一块居中</span></div>
+            </div>
+            <p style="font-size:12.5px;color:var(--muted);line-height:1.7;margin-bottom:0">
+                公式是 LaTeX：<code>\frac{a}{b}</code> 分式、<code>x^2</code> 上标、<code>x_i</code> 下标、
+                <code>\sqrt{x}</code> 根号、<code>\sum_{i=1}^{n}</code> 求和、<code>\int_a^b</code> 积分。
+            </p>
+        </div>
+        <footer><button class="btn" id="synClose">知道了</button></footer>
     </div>
 </div>
 
@@ -442,6 +572,7 @@
         currentId: '',    // 详情抽屉里那条
         editingId: '',    // 空 = 新建
         editingVersion: 0,
+        editMode: 'write', // 'write' | 'preview'
         editTags: [],
         editIdemKey: '',
         pendingConflict: null,
@@ -723,6 +854,14 @@
 
     // ===== 视图 =====
     function setView(name) {
+        // 详情/编辑是铺满图谱区的浮层：切页签时不收起来就会连带把新页签也盖住，
+        // 看着像"页签点不动"。读详情没有数据可丢，直接收起；
+        // 编辑器里有没保存的正文，要先问一句。
+        if ($('editor').className.indexOf('on') >= 0) {
+            if (!leaveEditor()) return;
+        } else if ($('detail').className.indexOf('on') >= 0) {
+            closeDetail();
+        }
         S.view = name;
         var tabs = document.querySelectorAll('.tab');
         for (var i = 0; i < tabs.length; i++) {
@@ -1028,9 +1167,16 @@
     function openDetail(id, silent) {
         var n = S.nodes[id];
         if (!n) return;
-        if (!silent) closeEditor();
+        if (!silent) closeEditor(false);
         S.currentId = id;
         $('detail').className = 'drawer on';
+        // 铺满整块之后正文区是高且会滚的容器：换一条知识点必须回到顶部，
+        // 否则上一条读到一半的位置会把新内容开头挡在视口外。
+        // silent=true 是「别人改了、原地重画」，这时绝不能跳走，会把人正在读的位置顶掉。
+        if (!silent) {
+            var dbody = $('detail').querySelector('.body');
+            if (dbody) dbody.scrollTop = 0;
+        }
         highlightInGraph(id);
 
         var tags = (n.tags || []).map(function (t) {
@@ -1100,8 +1246,39 @@
     }
 
     // ===== 编辑 =====
-    function closeEditor() {
+    // 关掉编辑器后回到详情（而不是呆在光秃秃的图谱上）：看完就改、改完接着看是常态。
+    // 保存路径传 false —— 它自己马上会 openDetail(新内容)，这里再画一遍是白发。
+    function closeEditor(restore) {
+        var back = S.editingId || '';
         $('editor').className = 'drawer';
+        if (restore !== false && back && S.nodes[back]) openDetail(back, true);
+    }
+
+    // 编辑器里有没有还没保存的东西。新建时随便点了个「＋」也算脏，但它本来就没内容，
+    // 所以只有真的写了标题/正文/标签才拦。
+    function editorDirty() {
+        var form = collectForm();
+        return !!(form.title || form.body || form.tags.length);
+    }
+
+    // 用户主动要离开编辑器（✕ / 取消 / Esc / 切页签）时走这里：有内容先问一句。
+    function leaveEditor() {
+        if (editorDirty() && !confirm('还没保存，离开会丢掉这些修改。确定离开？')) return false;
+        closeEditor();
+        return true;
+    }
+
+    function setEditorMode(mode) {
+        S.editMode = mode === 'preview' ? 'preview' : 'write';
+        $('editor').className = 'drawer on' + (S.editMode === 'preview' ? ' previewing' : '');
+        $('modeWrite').className = 'segBtn' + (S.editMode === 'write' ? ' on' : '');
+        $('modePreview').className = 'segBtn' + (S.editMode === 'preview' ? ' on' : '');
+        if (S.editMode === 'preview') {
+            // 切到预览时立刻重画一次，不等 debounce
+            updatePreviewNow();
+        } else {
+            $('fBody').focus();
+        }
     }
 
     function startCreate(prefillTitle) {
@@ -1115,9 +1292,9 @@
         $('btnSave').disabled = false;
         renderTagEditor();
         closeDetail();
-        $('editor').className = 'drawer on';
+        setEditorMode('write');
         $('fTitle').focus();
-        updatePreview();
+        updatePreviewNow();
         updateCount();
     }
 
@@ -1133,9 +1310,9 @@
         $('fBody').value = n.body || '';
         $('btnSave').disabled = false;
         renderTagEditor();
-        $('editor').className = 'drawer on';
+        setEditorMode('write');
         $('fTitle').focus();
-        updatePreview();
+        updatePreviewNow();
         updateCount();
     }
 
@@ -1224,16 +1401,108 @@
         }
     }
 
-    var updatePreview = debounce(function () {
+    var updatePreview = debounce(function () { updatePreviewNow(); }, 220);
+
+    function updatePreviewNow() {
         var el = $('preview');
-        el.innerHTML = renderMarkdown($('fBody').value) || '<span style="color:var(--muted);font-size:13px">（空）</span>';
+        var src = $('fBody').value;
+        el.innerHTML = renderMarkdown(src) || '<span style="color:var(--muted);font-size:13px">（空）</span>';
         renderMath(el);
-    }, 220);
+    }
 
     function updateCount() {
         var len = $('fBody').value.length;
         $('bodyCount').textContent = len + ' / ' + MAX_BODY + ' 字';
         $('bodyCount').style.color = len > MAX_BODY ? 'var(--danger)' : '';
+    }
+
+    // ===== 工具条：把记号插到光标处 =====
+    // 一律用「选中目标区间 → execCommand('insertText')」而不是拼好整段赋给 value：
+    // 后者会把浏览器原生的撤销栈清空，点一下按钮就再也 Ctrl+Z 不回去了。
+    function replaceRange(start, end, text) {
+        var ta = $('fBody');
+        ta.focus();
+        ta.setSelectionRange(start, end);
+        var ok = false;
+        try { ok = document.execCommand('insertText', false, text); } catch (e) { ok = false; }
+        if (!ok || ta.value === null) {
+            // 老浏览器兜底：手动拼（会丢撤销栈，但功能不能没有）
+            var v = ta.value;
+            ta.value = v.slice(0, start) + text + v.slice(end);
+            ta.selectionStart = start;
+            ta.selectionEnd = start + text.length;
+        }
+        return start + text.length;
+    }
+
+    // 包一层：有选中就把选中文字包住，没选中就插占位符并把它选中
+    function wrapSel(prefix, suffix, placeholder) {
+        var ta = $('fBody');
+        var s = ta.selectionStart, e = ta.selectionEnd;
+        var sel = ta.value.slice(s, e);
+        var mid = sel || placeholder || '';
+        replaceRange(s, e, prefix + mid + suffix);
+        ta.setSelectionRange(s + prefix.length, s + prefix.length + mid.length);
+        updatePreview(); updateCount();
+    }
+
+    // 行首加记号：作用于选区覆盖到的每一行（没选区就是当前行）
+    function prefixLines(prefix) {
+        var ta = $('fBody');
+        var v = ta.value;
+        var s = ta.selectionStart, e = ta.selectionEnd;
+        var caretOnly = (s === e);
+        var ls = v.lastIndexOf('\n', s - 1) + 1;
+        var le = v.indexOf('\n', e);
+        if (le < 0) le = v.length;
+        var block = v.slice(ls, le);
+        var next = block.split('\n').map(function (l) { return prefix + l; }).join('\n');
+        replaceRange(ls, le, next);
+        if (caretOnly) {
+            // 只是光标停在某行中间：把光标放回原来那个字后面（整行被前缀顶了 prefix.length 格）
+            ta.setSelectionRange(s + prefix.length, s + prefix.length);
+        } else {
+            ta.setSelectionRange(ls, ls + next.length);
+        }
+        updatePreview(); updateCount();
+    }
+
+    // 插整段（表格 / 代码块 / 块公式）：前后补空行，免得跟上一段粘成一行
+    function insertBlock(text) {
+        var ta = $('fBody');
+        var s = ta.selectionStart;
+        var v = ta.value;
+        var needLf = s > 0 && v.charAt(s - 1) !== '\n' && v.charAt(s - 1) !== '\u0000';
+        var before = (needLf ? '\n' : '');
+        var at = replaceRange(s, ta.selectionEnd, before + text);
+        ta.setSelectionRange(at, at);
+        updatePreview(); updateCount();
+    }
+
+    function mdAction(kind) {
+        if (S.editMode === 'preview') setEditorMode('write');  // 点任何按钮都回到写作态
+        switch (kind) {
+            case 'bold': return wrapSel('**', '**', '粗体');
+            case 'italic': return wrapSel('*', '*', '斜体');
+            case 'strike': return wrapSel('~~', '~~', '删除线');
+            case 'code': return wrapSel('`', '`', '代码');
+            case 'h2': return prefixLines('## ');
+            case 'h3': return prefixLines('### ');
+            case 'ul': return prefixLines('- ');
+            case 'ol': return prefixLines('1. ');
+            case 'quote': return prefixLines('> ');
+            case 'hr': return insertBlock('\n---\n');
+            case 'link': return wrapSel('[', '](https://)', '链接文字');
+            case 'table': return insertBlock('| 列1 | 列2 |\n| --- | --- |\n| 内容 | 内容 |\n');
+            case 'src': return insertBlock('```\n代码\n```\n');
+            // 公式：不带 $$ 的 $x$ 是行内，$$ 包起来是独立成行的大公式
+            case 'mitex': return wrapSel('$', '$', 'x^2');
+            case 'matex': return insertBlock('$$\nE = mc^2\n$$\n');
+        }
+    }
+
+    function openSyntaxHelp() {
+        $('syntaxModal').className = 'modal on';
     }
 
     function collectForm() {
@@ -1260,7 +1529,7 @@
                     if (!data.__ok) { toast(data.error || '保存失败', true); return; }
                     S.nodes[data.node.id] = data.node;
                     S.rev = Math.max(S.rev, data.rev || 0);
-                    closeEditor();
+                    closeEditor(false);
                     toast('已创建');
                     refreshAll();
                     openDetail(data.node.id);
@@ -1277,7 +1546,7 @@
             if (data.__ok) {
                 S.nodes[data.node.id] = data.node;
                 S.rev = Math.max(S.rev, data.rev || 0);
-                closeEditor();
+                closeEditor(false);
                 toast('已保存');
                 refreshAll();
                 openDetail(data.node.id);
@@ -1471,8 +1740,8 @@
 
     $('btnNew').onclick = function () { startCreate(''); };
     $('detailClose').onclick = closeDetail;
-    $('editorClose').onclick = closeEditor;
-    $('editorCancel').onclick = closeEditor;
+    $('editorClose').onclick = leaveEditor;
+    $('editorCancel').onclick = leaveEditor;
     $('btnEdit').onclick = function () { if (S.currentId) startEdit(S.currentId); };
     $('btnLink').onclick = openLink;
     $('btnDelete').onclick = function () {
@@ -1493,6 +1762,27 @@
     $('btnSave').onclick = function () { saveForm(false); };
     $('fBody').addEventListener('input', function () { updatePreview(); updateCount(); });
 
+    // 工具条
+    var mdbtns = $('mdbar').querySelectorAll('[data-md]');
+    for (var mi = 0; mi < mdbtns.length; mi++) {
+        // mousedown 里就阻止默认：否则点按钮先把焦点从 textarea 抢走，
+        // selectionStart/End 归零，等于永远往开头插
+        mdbtns[mi].addEventListener('mousedown', function (ev) { ev.preventDefault(); });
+        mdbtns[mi].onclick = function () { mdAction(this.getAttribute('data-md')); };
+    }
+    $('modeWrite').onclick = function () { setEditorMode('write'); };
+    $('modePreview').onclick = function () { setEditorMode('preview'); };
+    $('btnSyntaxHelp').onclick = openSyntaxHelp;
+    $('synClose').onclick = function () { $('syntaxModal').className = 'modal'; };
+
+    // 写作态下的 Markdown 快捷键
+    $('fBody').addEventListener('keydown', function (ev) {
+        if (!(ev.ctrlKey || ev.metaKey)) return;
+        var k = ev.key.toLowerCase();
+        if (k === 'b') { ev.preventDefault(); mdAction('bold'); }
+        else if (k === 'i') { ev.preventDefault(); mdAction('italic'); }
+    });
+
     $('cfOverwrite').onclick = function () {
         var c = S.pendingConflict;
         if (!c) return closeConflict();
@@ -1504,7 +1794,7 @@
             if (!data.__ok) { toast(data.error || '覆盖失败', true); return; }
             S.nodes[data.node.id] = data.node;
             S.rev = Math.max(S.rev, data.rev || 0);
-            closeConflict(); closeEditor();
+            closeConflict(); closeEditor(false);
             toast('已覆盖');
             refreshAll();
         });
@@ -1519,7 +1809,7 @@
             if (!data.__ok) { toast(data.error || '另存失败', true); return; }
             S.nodes[data.node.id] = data.node;
             S.rev = Math.max(S.rev, data.rev || 0);
-            closeConflict(); closeEditor();
+            closeConflict(); closeEditor(false);
             toast('已另存为新条目');
             refreshAll();
         });
@@ -1545,7 +1835,11 @@
         if (ev.key === 'Escape') {
             var open = document.querySelector('.modal.on');
             if (open) { open.className = 'modal'; return; }
-            if ($('editor').className.indexOf('on') >= 0) { closeEditor(); return; }
+            if ($('editor').className.indexOf('on') >= 0) {
+                // 编辑态下 Esc 先回写作态，再按一次才退出编辑器
+                if (S.editMode === 'preview') { setEditorMode('write'); return; }
+                leaveEditor(); return;
+            }
             if ($('detail').className.indexOf('on') >= 0) closeDetail();
         }
         // Ctrl/Cmd+S 保存
