@@ -579,7 +579,9 @@
         linkSourceId: '', linkTargetId: '',
         ws: null, wsRetry: 0, wsTimer: null,
         cy: null,
+        cam: null,        // 图谱上次的视角 {zoom,x,y}，重建实例时还原
         layout: {},       // id -> {x, y}，只存本机
+        detailCam: null,  // 进详情前的图谱视角 {zoom,x,y}，退出时还原
         booted: false
     };
 
@@ -912,6 +914,9 @@
         var border = themeColor('--border', '#e4e7f0');
 
         if (S.cy) { S.cy.destroy(); S.cy = null; }
+        // 别人改了点东西会重建实例，实例一换视角就归零了。
+        // 留着上一次的视角，重建后盖回去（首次进来 keepCam 为 null，保持自适应布局的结果）。
+        var keepCam = S.cam;
         S.cy = cytoscape({
             container: $('cy'),
             elements: els,
@@ -972,6 +977,17 @@
         S.cy.on('tap', 'node', function (evt) { openDetail(evt.target.id()); });
         S.cy.on('tap', function (evt) { if (evt.target === S.cy) closeDetail(); });
         S.cy.on('dbltap', 'node', function (evt) { startEdit(evt.target.id()); });
+
+        if (keepCam) {
+            applyCam(keepCam, false);
+            // 渲染器刚建出来时容器量到的尺寸可能还是旧的，resize 会顺手按中心校正一次平移，
+            // 所以尺寸稳定后再盖一遍，否则缩放对了、位置偏半步。
+            setTimeout(function () { if (S.cy && S.cam) applyCam(S.cam, false); }, 60);
+        }
+        // 之后视角的任何变化都记着，重建时才有东西可还原。
+        // 用 viewport 而不是 zoom/dragpan 两个事件：滚轮缩放、拖拽平移、程序化 center 都能收到，
+        // 只在 zoom 上记会出现「缩放记住了、平移还停在布局给的位置」。
+        S.cy.on('viewport', function () { if (!S.camLock) S.cam = camOf(); });
 
         updateHint();
     }
@@ -1159,15 +1175,42 @@
     }
 
     // ===== 详情 =====
+    // 进详情时把图谱当时的缩放与平移记下来，关掉详情就还原回去。
+    // 不记的话，点开一条知识点（会把它居中放大），返回时图谱就停在了别的视角上，
+    // 用户得重新拖回原来的位置。
+    function camOf() {
+        if (!S.cy) return null;
+        var p = S.cy.pan();
+        return { zoom: S.cy.zoom(), x: p.x, y: p.y };
+    }
+    function applyCam(c, animate) {
+        if (!S.cy || !c) return;
+        // 还原过程中会触发 zoom 事件，若让它顺手写回 S.cam，
+        // 记下的就是「还原到一半」的视角（pan 还是布局给的那个），下一次还原就越来越偏。
+        S.camLock = true;
+        if (animate) {
+            S.cy.animate({ zoom: c.zoom, pan: { x: c.x, y: c.y } }, { duration: 220 });
+        } else {
+            S.cy.zoom(c.zoom);
+            S.cy.pan({ x: c.x, y: c.y });
+        }
+        S.cam = { zoom: c.zoom, x: c.x, y: c.y };
+        S.camLock = false;
+    }
+
     function closeDetail() {
         S.currentId = '';
         $('detail').className = 'drawer';
+        // 回到图谱：把视角还原成点开之前那一个
+        if (S.detailCam) { applyCam(S.detailCam, true); S.detailCam = null; }
     }
 
     function openDetail(id, silent) {
         var n = S.nodes[id];
         if (!n) return;
         if (!silent) closeEditor(false);
+        // 已经开着详情时再点关联项，不能拿被放大过的视角覆盖掉最初那一个
+        if (!silent && !$('detail').className.match(/\bon\b/)) S.detailCam = camOf();
         S.currentId = id;
         $('detail').className = 'drawer on';
         // 铺满整块之后正文区是高且会滚的容器：换一条知识点必须回到顶部，
