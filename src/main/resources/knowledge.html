@@ -12,6 +12,8 @@
     <script src="/resources/lib/idb-store.js"></script>
     <script src="/resources/lib/cytoscape/cytoscape.min.js"></script>
     <script src="/resources/lib/katex/katex.min.js"></script>
+    <!-- 化学式：先装 KaTeX 再装 mhchem，它注册的是 \ce 扩展；缺了不影响其它公式 -->
+    <script src="/resources/lib/katex/mhchem.min.js"></script>
     <script src="/resources/lib/katex/auto-render.min.js"></script>
     <style>
         /* 色值一律走 theme.css 的变量：这个文件里不写任何 :root，否则夜间模式会更不全 */
@@ -242,6 +244,9 @@
         .prose h1 { font-size: 20px; } .prose h2 { font-size: 17.5px; }
         .prose h3 { font-size: 15.5px; } .prose h4 { font-size: 14.5px; }
         .prose p { margin: 0 0 10px; }
+        /* 独立成行的公式块：上下留白，内容居中（KaTeX 的 display 模式自己也是居中） */
+        .prose .mathBlock { margin: 0 0 12px; overflow-x: auto; overflow-y: hidden; }
+        .prose .mathBlock .katex-display { margin: 0; }
         .prose ul, .prose ol { margin: 0 0 10px; padding-left: 22px; }
         .prose li { margin: 3px 0; }
         .prose code {
@@ -318,6 +323,8 @@
             border: 1px solid var(--border); background: var(--card); color: var(--text); line-height: 1;
         }
         .texPalette button:hover { border-color: var(--accent); color: var(--accent); }
+        /* 化学组按钮里是排好的 \ce 公式，不是单个字符：给宽一点，并让里面的 KaTeX 跟着缩小 */
+        .texPalette button .katex { font-size: 0.86em; }
         .texMain { display: flex; flex: 1 1 auto; min-height: 0; gap: 10px; flex-wrap: wrap; }
         .texMain > textarea {
             flex: 1 1 320px; min-width: 0; min-height: 120px; resize: vertical;
@@ -533,6 +540,10 @@
                 <br><b>不用背</b>：正文工具条的 <code>$x$</code> / <code>$$</code> 会打开公式编辑器，
                 上面按分组摆着常用符号，点一下就插到光标处，右边实时看排版效果。
                 <br>已经写好的公式，在正文里双击它就能重新打开修改。
+                <br><b>化学式</b>用 <code>\ce{…}</code>，里面按化学课的习惯直接打，
+                上下标和箭头它自己排：<code>$\ce{2H2 + O2 -> 2H2O}$</code>、<code>$\ce{SO4^2-}$</code>。
+                公式编辑器「化学」那一组里都是现成的例子。
+                <br>行内公式写 <code>$…$</code>；要让公式独占一行居中，写 <code>$$</code> 单独占一行、公式一行、<code>$$</code> 再一行。
             </p>
         </div>
         <footer><button class="btn" id="synClose">知道了</button></footer>
@@ -724,6 +735,16 @@
             blocks.push('<pre><code>' + esc(code.replace(/\n$/, '')) + '</code></pre>');
             return '\u0000BLOCK' + (blocks.length - 1) + '\u0000';
         });
+        // 独立成行的 $$…$$ / \[…\] 整块摘出来。不摘的话逐行成段会拆成
+        // <p>$$</p><p>\lim…</p><p>$$</p> 三段 —— auto-render 只在单个文本节点里找分隔符，
+        // 跨元素就再也配不上了，表现就是「公式原样当文字显示」。
+        // 这里存的是转义后的文本：还原进 HTML 后 textContent 仍是 `\ce{a -> b}` 原文，
+        // auto-render 拿到的内容才对。
+        text = text.replace(/^[ \t]*(\$\$|\\\[)([\s\S]+?)(\$\$|\\\])[ \t]*$/gm, function (m, open, inner, close) {
+            if ((open === '$$') !== (close === '$$')) return m; // 前后不配对，原样还回去
+            blocks.push('<div class="mathBlock">$$\n' + esc(inner.replace(/^\n|\n$/g, '')) + '\n$$</div>');
+            return '\u0000BLOCK' + (blocks.length - 1) + '\u0000';
+        });
         text = esc(text);
 
         var lines = text.split('\n');
@@ -790,14 +811,24 @@
         }
         closeAll();
         var out = html.join('\n');
-        // 还原代码块
+        // 还原代码块与公式块
         out = out.replace(/\u0000BLOCK(\d+)\u0000/g, function (m, idx) { return blocks[+idx] || ''; });
         return out;
     }
 
     function inline(s) {
         // 此时 s 已经过 esc()，尖括号都是实体
+        // 公式先摘出来：mhchem 的化学式要写 `\ce{H2 + O2 -> H2O}`，而 esc() 会把 `>` `<` `&`
+        // 变成实体、`*` `_` 又会被下面的粗体斜体规则吃掉。摘出来原样留着，最后由
+        // renderMarkdown 统一还原（见那里的注释）。必须在代码标记之后做：`` `$x$` `` 里的
+        // 是字面量，不该再被当公式。
+        var maths = [];
         s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+        // 行内公式；独立成行的 $$…$$ 已在上面整块摘走，这里只剩行内的
+        s = s.replace(/\$[^$\n]+?\$/g, function (m) {
+            maths.push(m);
+            return '\u0001' + (maths.length - 1) + '\u0001';
+        });
         s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
         s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
         s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
@@ -805,8 +836,12 @@
         // 链接：只放行 http/https，`javascript:` 之类原样当文本
         s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, function (m, label, url) {
             if (!/^https?:\/\//i.test(url)) return m;
-            return '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label + '</a>';
+            return '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + label + "</a>";
         });
+        // 公式放回去（原样，不参与上面任何替换）
+        if (s.indexOf('\u0001') >= 0) {
+            s = s.replace(/\u0001(\d+)\u0001/g, function (m, idx) { return maths[+idx] || ''; });
+        }
         return s;
     }
 
@@ -814,8 +849,12 @@
         if (typeof renderMathInElement !== 'function' || !el) return;
         try {
             renderMathInElement(el, {
+                // 除了 $…$ / $$…$$，也认 LaTeX 原生的 \(…\) 与 \[…\]：
+                // 从别处抄公式时多半是这种写法，不认就等于「公式没渲染」
                 delimiters: [
                     { left: '$$', right: '$$', display: true },
+                    { left: '\\[', right: '\\]', display: true },
+                    { left: '\\(', right: '\\)', display: false },
                     { left: '$', right: '$', display: false }
                 ],
                 throwOnError: false
@@ -1747,6 +1786,21 @@
         { name: '箭头', items: [
             ['→', '\\to '], ['←', '\\leftarrow '], ['⇒', '\\Rightarrow '], ['⇐', '\\Leftarrow '],
             ['⇔', '\\Leftrightarrow '], ['↦', '\\mapsto '], ['↗', '\\nearrow '], ['⇌', '\\rightleftharpoons ']
+        ] },
+        // 化学式走 mhchem 的 \ce：直接照化学课的写法打，H2O、SO4^2-、-> 它自己排上下标
+        { name: '化学', chem: true, items: [
+            ['2H2 + O2 -> 2H2O', '\\ce{2H2 + O2 -> 2H2O}'],
+            ['CH4 + 2O2 -> CO2 + 2H2O', '\\ce{CH4 + 2O2 -> CO2 + 2H2O}'],
+            ['N2 + 3H2 <=> 2NH3', '\\ce{N2 + 3H2 <=> 2NH3}'],
+            ['SO4^2-', '\\ce{SO4^2-}'],
+            ['Fe^3+', '\\ce{Fe^3+}'],
+            ['CuSO4.5H2O', '\\ce{CuSO4.5H2O}'],
+            ['->[\\Delta]', '\\ce{->[\\Delta]}'],
+            ['->[MnO2]', '\\ce{->[MnO2]}'],
+            ['^{14}C', '\\ce{^{14}C}'],
+            ['CO3^2-', '\\ce{CO3^2-}'],
+            ['0.1 mol/L', '\\ce{0.1 mol/L}'],
+            ['H2O (l)', '\\ce{H2O(l)}']
         ] }
     ];
 
@@ -1766,7 +1820,7 @@
         texSwitchTab(0);
     }
 
-    // 一次只渲染一组的按钮：七个组一百多个按钮全铺出来，输入框会被挤到屏幕外
+    // 一次只渲染一组的按钮：八个组一百多个按钮全铺出来，输入框会被挤到屏幕外
     function texSwitchTab(gi) {
         texTab = gi;
         var tabs = $('texTabs');
@@ -1776,9 +1830,17 @@
         }
         var box = $('texPalette'), html = '';
         TEX_GROUPS[gi].items.forEach(function (it, ii) {
+            // 化学组的显示文本是「排好的式子」，用 KaTeX 现排版；其它组本身就是符号，直接印字。
+            // 排不出来（比如浏览器不支持某个 unicode）就退回原样印字，不能让按钮空着。
+            var label = esc(it[0]);
+            if (TEX_GROUPS[gi].chem) {
+                // 化学组直接排整条 \ce{…}：显示的就是插进去的样子。
+                // 排不出来（mhchem 没加载）就退回印原文，不能让按钮空着。
+                try { label = katex.renderToString(it[1], { throwOnError: true }); }
+                catch (e) { label = esc(it[0]); }
+            }
             // title 给完整 LaTeX：面板上显示的是排好的样子，想学写法可以悬停看
-            html += '<button type="button" data-i="' + ii + '" title="' + esc(it[1]) + '">' +
-                esc(it[0]) + '</button>';
+            html += '<button type="button" data-i="' + ii + '" title="' + esc(it[1]) + '">' + label + '</button>';
         });
         box.innerHTML = html;
         for (var j = 0; j < box.children.length; j++) {
