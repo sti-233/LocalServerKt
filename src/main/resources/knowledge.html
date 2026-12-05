@@ -842,6 +842,50 @@
 
     // ===== 小工具 =====
     function $(id) { return document.getElementById(id); }
+    // 一行到底是不是表格行。
+    //
+    // **不能只看"有几个 |"**：`$|r|$`、`$\left|\vec{a}\right|$`、`$P(A|B)$` 都含竖线，
+    // 却都是公式。判错一次，数学内容就被塞进 <td> 里、还顺带把前后几行并成一张表
+    // （`|r|` 恰好被切成 3 段，正好命中「≥3 段即表格」那条旧规则）。
+    //
+    // 判据是 Markdown 表格自身的特征，而不是"有没有竖线"：
+    //   1) 以 | 开头 —— 标准表格写法，直接接受；
+    //   2) 否则要求至少两格非空：`a | b | c` 这种不带首尾竖线的简写表格能过，
+    //      而 `$|r|$`、`$P(A|B)$` 的竖线落在公式里，切不出第二格，过不了；
+    //   3) 「切线」交给 splitTableCells，它认得公式边界，也认得 `\|`。
+
+    // 按竖线切单元格，但**不切公式里的竖线**。
+    // `| 相关程度 | $|r|$ 范围 |` 直接 split('|') 会把 $|r|$ 切成 `$`、`r`、`$ 范围` 三格，
+    // 表格看着像被撕开了；这里按 `$…$` 的开关状态走，只认真正处于公式外的竖线。
+    // `\|` 是转义的竖线（字面量），也不切；`\\` 要一并跳过，免得把 `\\|` 认成转义。
+    function splitTableCells(line) {
+        var s = String(line).replace(/^\s*\|/, '').replace(/\|\s*$/, '');
+        var out = [], buf = '', inMath = false;
+        for (var i = 0; i < s.length; i++) {
+            var c = s.charAt(i);
+            if (c === '\\') {
+                buf += c;
+                if (i + 1 < s.length) { buf += s.charAt(i + 1); i++; }
+                continue;
+            }
+            if (c === '$') { inMath = !inMath; buf += c; continue; }
+            if (c === '|' && !inMath) { out.push(buf); buf = ''; continue; }
+            buf += c;
+        }
+        out.push(buf);
+        return out;
+    }
+    function looksLikeTableRow(t) {
+        if (t.indexOf('|') < 0) return false;
+        var cells = splitTableCells(t);
+        if (cells.length < 2) return false;             // 拆不出两列，那就不是表格
+        if (t.indexOf('|') === 0) return true;          // 以竖线开头，就是表格
+        // 没以竖线开头：要求至少两个非空单元格。`$|r|$` 因为竖线在公式里，压根没被拆开，
+        // 只剩一格，于是落到「不是表格」，交回给段落。
+        var filled = 0;
+        for (var i = 0; i < cells.length; i++) if (cells[i].trim().length) filled++;
+        return filled >= 2;
+    }
     function esc(s) {
         return String(s == null ? '' : s)
             .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -977,10 +1021,10 @@
                 html.push('<li>' + inline(ol[1]) + '</li>');
                 continue;
             }
-            if (t.indexOf('|') === 0 || (t.split('|').length >= 3 && /\|/.test(t))) {
+            if (looksLikeTableRow(t)) {
                 if (inUl || inOl || inQuote) closeAll();
                 if (!inTable) { html.push('<table>'); inTable = true; }
-                var cells = t.replace(/^\|/, '').replace(/\|$/, '').split('|');
+                var cells = splitTableCells(t);
                 var isSep = cells.every(function (c) { return /^:?-{2,}:?$/.test(c.trim()); });
                 if (isSep) continue;
                 html.push('<tr>' + cells.map(function (c) { return '<td>' + inline(c.trim()) + '</td>'; }).join('') + '</tr>');
