@@ -588,19 +588,37 @@
                 <br>编译失败时图的位置会显示一个破了的小图标，看一眼代码里的报错就能改。
                 <br><b>排得好看</b>：电路必须带电源并围成闭环（<code>battery1</code> 画在左边竖着走），
                 元件沿同一条边横着排、间距 2 个单位；电压表用两条 <code>to[short]</code> 引线接在被测元件的正上方，
-                别拐三道弯。标签一律写 <code>l=$...$</code>（元件上方），<code>l_=</code> 会压到导线上。
-                标准写法（内接法，外接法把电压表左边那条引线的起点从 <code>(0,2)</code> 改成 <code>(2,2)</code>）：
+                别拐三道弯，而且引线要抬到比元件高 1.6 个单位（元件在 y=2 就把表放 y=3.6），只抬 1 的话表会压到下面的电阻上。
+                <br><b>电表不要加标签</b>：欧式符号的圆环里本来就印着 A / V（旁边那根斜箭头是表针），
+                再写 <code>l=$A$</code> 就是同一个字母出现两次。同图有多块同类表要区分时才用下标 <code>l=$A_1$</code>。
+                <br><b>标签</b>一律写 <code>l=$...$</code>（元件上方），<code>l_=</code> 会压到导线上 ——
+                唯一例外是被电压表桥跨住的那一段，把它的标签改成 <code>l_=</code> 就能给上方的表让位。
+                标准写法（外接法，电压表只跨 <code>R_x</code>）：
             </p>
             <pre style="margin:0 0 12px;padding:8px 10px;background:var(--card2);border-radius:6px;overflow-x:auto;font-size:11.5px;line-height:1.6">\begin{circuitikz}[european]
 \draw (0,0) to[battery1, l=$E$] (0,2)
-      to[ammeter, l=$A$] (2,2)
-      to[R, l=$R_x$] (4,2)
+      to[ammeter] (2,2)
+      to[R, l_=$R_x$] (4,2)
       to[short] (4,0)
       to[short] (0,0);
-\draw (0,2) to[short] (0,3)
-      to[voltmeter, l=$V$] (4,3)
+\draw (2,2) to[short] (2,3.6)
+      to[voltmeter] (4,3.6)
       to[short] (4,2);
 \end{circuitikz}</pre>
+            <p style="font-size:12.5px;color:var(--muted);line-height:1.7">
+                <b>坐标图 / 图象</b>（U-I 图、v-t 图这类）用 <code>tikz</code> 手写坐标轴最省事：
+                两条 <code>\draw[->]</code> 当轴、单位写进 <code>node</code> 标签（<code>node[right] {$I$/A}</code>）、
+                <code>\draw[thick]</code> 画线、<code>\foreach \x/\y in {...} \fill (\x,\y) circle (1.6pt);</code> 打点，
+                截距和极值用 <code>\node</code> 标出来。
+            </p>
+            <pre style="margin:0 0 12px;padding:8px 10px;background:var(--card2);border-radius:6px;overflow-x:auto;font-size:11.5px;line-height:1.6">\begin{tikzpicture}[scale=0.9]
+\draw[->] (0,0) -- (4.6,0) node[right] {$I$/A};
+\draw[->] (0,0) -- (0,4.2) node[above] {$U$/V};
+\draw[thick] (0,3.6) -- (3.8,0.4);
+\foreach \x/\y in {0.4/3.22,0.9/2.74,1.4/2.26,1.9/1.78} \fill (\x,\y) circle (1.6pt);
+\node[right] at (0,3.6) {$E$};
+\node[below] at (3.8,0.4) {$\frac{E}{r}$};
+\end{tikzpicture}</pre>
             <p style="font-size:12.5px;color:var(--muted);line-height:1.7">
                 公式是 LaTeX：<code>\frac{a}{b}</code> 分式、<code>x^2</code> 上标、<code>x_i</code> 下标、
                 <code>\sqrt{x}</code> 根号、<code>\sum_{i=1}^{n}</code> 求和、<code>\int_a^b</code> 积分。
