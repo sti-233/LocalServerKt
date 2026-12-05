@@ -95,6 +95,20 @@ object KnowledgeTools {
             props = emptyMap(),
             required = emptyList()
         ))
+        add(fn(
+            name = "knowledge_check_tikz",
+            description = "检查一段 TikZ / circuitikz 代码能不能通过编译，**画完图就调它**。" +
+                "它不走真编译（那要十几秒），查的是实测下来最容易出错的几类：元件名不存在（`to[A]`）、" +
+                "库没声明（用了 calc/positioning/装饰/形状）、形状要库、分号漏写、环境没配对、" +
+                "正文里写 \\usepackage。返回空表示没查出问题（不等于一定编译通过）",
+            props = mapOf(
+                "code" to str(
+                    "要检查的代码：可以只贴 `\\begin{tikzpicture}…\\end{tikzpicture}` 这一段，" +
+                        "也可以贴带 ```tikz 围栏的完整块。正文里的其它内容会被忽略"
+                )
+            ),
+            required = listOf("code")
+        ))
     }
 
     /**
@@ -112,6 +126,7 @@ object KnowledgeTools {
             "knowledge_update" -> update(args, actor)
             "knowledge_link" -> link(args, actor)
             "knowledge_tags" -> tags()
+            "knowledge_check_tikz" -> checkTikz(args)
             else -> "unknown tool: $name"
         }
     }
@@ -272,6 +287,30 @@ object KnowledgeTools {
         return buildString {
             appendLine("knowledge_tags: 共 ${all.size} 个标签（按条目数降序，最多列 60 个）")
             all.take(60).forEach { appendLine("- ${it.name} (${it.count})") }
+        }.trim()
+    }
+
+    /**
+     * 静态预检一段 TikZ 代码。
+     *
+     * 结果里**只有问题，没有问题也明说**：模型看到空白输出容易以为工具没跑，
+     * 于是把同样的错再犯一遍。
+     */
+    private fun checkTikz(args: JsonObject): String {
+        val code = args.optStr("code")
+        if (code.isNullOrBlank()) {
+            return "knowledge_check_tikz: 缺少 code（贴要检查的 TikZ 代码，可以只贴 `\\begin{tikzpicture}…\\end{tikzpicture}`）"
+        }
+        val findings = TikzLint.check(code)
+        if (findings.isEmpty()) {
+            return "knowledge_check_tikz: 没查出问题。\n" +
+                "（这是静态检查，覆盖的是元件名、库声明、形状、分号、环境配对这几类常见错，" +
+                "不保证一定编译通过；出图后仍要人看效果）"
+        }
+        return buildString {
+            appendLine("knowledge_check_tikz: 查出 ${findings.size} 处问题")
+            findings.forEach { appendLine("- $it") }
+            append("改完再查一遍。")
         }.trim()
     }
 

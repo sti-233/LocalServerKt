@@ -67,7 +67,10 @@ class KnowledgeToolsTest {
     fun `tool declarations are well formed and cover the whole surface`() {
         val names = KnowledgeTools.knowledgeTools.map { it.jsonObject["function"]!!.jsonObject["name"]!!.jsonPrimitive.content }
         assertEquals(
-            listOf("knowledge_search", "knowledge_get", "knowledge_create", "knowledge_update", "knowledge_link", "knowledge_tags"),
+            listOf(
+                "knowledge_search", "knowledge_get", "knowledge_create", "knowledge_update",
+                "knowledge_link", "knowledge_tags", "knowledge_check_tikz"
+            ),
             names
         )
         // 删除刻意不给 AI：这是个不可逆方向的操作，留在网页上由人点
@@ -284,5 +287,41 @@ $$"""
         assertTrue(restored is KnowledgeStore.Op.Ok, "作者应当能恢复 AI 代写的条目")
         assertNotNull(KnowledgeStore.node(id))
         assertNull(KnowledgeStore.node(id)!!.deleted)
+    }
+
+    // ===== knowledge_check_tikz =====
+
+    @Test
+    fun `check tikz reports a broken component name`() {
+        val out = run("knowledge_check_tikz", buildJsonObject {
+            put("code", "\\begin{circuitikz}\n\\draw (0,0) to[A] (2,0);\n\\end{circuitikz}")
+        })
+        assertTrue(out.contains("查出 1 处问题"), out)
+        assertTrue(out.contains("ammeter"), out)
+    }
+
+    @Test
+    fun `check tikz passes clean code`() {
+        val out = run("knowledge_check_tikz", buildJsonObject {
+            put(
+                "code",
+                "```tikz\n\\begin{tikzpicture}\n\\draw (0,0) -- (1,0);\n\\end{tikzpicture}\n```"
+            )
+        })
+        assertTrue(out.contains("没查出问题"), out)
+    }
+
+    @Test
+    fun `check tikz needs code`() {
+        val out = run("knowledge_check_tikz", buildJsonObject { })
+        assertTrue(out.contains("缺少 code"), out)
+    }
+
+    @Test
+    fun `check tikz is wired into the tool list`() {
+        val names = KnowledgeTools.knowledgeTools.map {
+            (it as JsonObject)["function"]!!.jsonObject["name"]!!.jsonPrimitive.content
+        }
+        assertTrue(names.contains("knowledge_check_tikz"), names.toString())
     }
 }

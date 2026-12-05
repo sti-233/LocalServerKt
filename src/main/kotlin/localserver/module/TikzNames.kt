@@ -1,0 +1,137 @@
+package localserver.module
+
+/**
+ * TikZ / circuitikz 的名字白名单，供 [TikzLint] 判「这个名字到底存不存在」。
+ *
+ * **这两份表是生成的，不要手改**：数据来自仓库里实际装载的那套宏包
+ * （`src/main/resources/lib/tikzjax/tex_files/`），改宏包版本后重新生成即可。
+ * 手抄过一次，漏了 `empty diode` 这种参数化模板生成的名字，结果工具把正确的写法报成错的。
+ *
+ * - [COMPONENTS]：`to[...]` 里能写的元件名，共 472 个。含别名
+ *   （`R` / `resistor` / `european resistor` 是同一个东西）、三态变体
+ *   （`empty diode` / `full diode` / `stroke diode`）与接地符号。
+ *   注意**单字母别名只有 R、C、L、V、I、D**：电流表没有 `A`，开关没有 `s`。
+ * - [LIBRARIES]：`\usetikzlibrary{}` 与围栏方括号里能写的库名，共 80 个。
+ *   注意 pgfplots / circuitikz / forest 是**宏包**不是库，不能写进方括号的库位。
+ */
+object TikzNames {
+
+    /** `to[...]` 可用的元件名 */
+    val COMPONENTS: Set<String> = setOf(
+        "C", "D", "D*", "D-", "Do",
+        "GTO", "GTO*", "GTO-", "GTOb", "GTOb*",
+        "GTOb-", "GTObo", "GTOo", "I", "IGCT",
+        "IGCT*", "IGCT-", "IGCTo", "L", "Mr",
+        "PUT", "PUT*", "PUT-", "PUTo", "PZ",
+        "R", "Schottky diode", "Shockley diode", "TL", "TVS diode",
+        "Tr", "Tr*", "Tr-", "Tro", "Ty",
+        "Ty*", "Ty-", "Tyo", "V", "VC",
+        "VC*", "VC-", "VCo", "ZZener diode", "Zener diode",
+        "aGTOb", "aGTOb*", "aGTOb-", "aGTObo", "adc",
+        "afuse", "ageneric", "agtobar", "allornothing", "allpass",
+        "american controlled current source", "american controlled voltage source", "american current source", "american gas filled surge arrester", "american inductive sensor",
+        "american inductor", "american light dependent resistor", "american potentiometer", "american resistive sensor", "american resistor",
+        "american voltage source", "ammeter", "amp", "asymmetric fuse", "bandpass",
+        "bandpassp", "bandstop", "bandstopp", "bare jumper", "barrier",
+        "battery1", "battery2", "bgenerator", "biD", "biD*",
+        "biD-", "biDo", "biast", "bidirectionaldiode", "bmultiwire",
+        "bulb", "buzzer", "cC", "cI", "cV",
+        "camera", "capacitive sensor", "capacitor", "cceI", "cceV",
+        "ccgsw", "ccsw", "ceI", "ceV", "cgenerator",
+        "cground", "cisource", "cisourceAM", "cisourceC", "cisourceEU",
+        "cisourcesin", "closed double solder jumper", "closed jumper", "closed solder jumper", "closing normal closed switch",
+        "closing normal open switch", "closing switch", "cncs", "cnos", "cogsw",
+        "controlled current source", "controlled isource", "controlled isourcesin", "controlled sinusoidal current source", "controlled sinusoidal voltage source",
+        "controlled voltage source", "controlled vsource", "controlled vsourcesin", "cosw", "cpe",
+        "crossing", "csI", "csV", "cspst", "current source",
+        "currtap", "curved capacitor", "cute choke", "cute closed switch", "cute closing switch",
+        "cute european controlled current source", "cute european controlled voltage source", "cute european current source", "cute european voltage source", "cute inductive sensor",
+        "cute inductor", "cute open switch", "cute opening switch", "cvsource", "cvsourceAM",
+        "cvsourceC", "cvsourceEU", "cvsourcesin", "dac", "damper",
+        "detector", "diode", "dsp", "eC", "ecapacitor",
+        "ecsource", "eground", "eground2", "elko", "empty Schottky diode",
+        "empty Shockley diode", "empty TVS diode", "empty ZZener diode", "empty Zener diode", "empty agtobar",
+        "empty bidirectionaldiode", "empty controlled source", "empty diode", "empty gto", "empty gtobar",
+        "empty igct", "empty laser diode", "empty led", "empty photodiode", "empty put",
+        "empty thyristor", "empty triac", "empty tunnel diode", "empty varcap", "european controlled current source",
+        "european controlled voltage source", "european current source", "european gas filled surge arrester", "european inductive sensor", "european inductor",
+        "european light dependent resistor", "european potentiometer", "european resistive sensor", "european resistor", "european voltage source",
+        "feC", "ferrocap", "fft", "fiber", "full Schottky diode",
+        "full Shockley diode", "full TVS diode", "full ZZener diode", "full Zener diode", "full agtobar",
+        "full bidirectionaldiode", "full diode", "full gto", "full gtobar", "full igct",
+        "full laser diode", "full led", "full photodiode", "full put", "full thyristor",
+        "full triac", "full tunnel diode", "full varcap", "fullgeneric", "fuse",
+        "generic", "ground", "gto", "gtobar", "highpass",
+        "highpass2", "highpassp", "iamp", "iec connector", "iecconn",
+        "igct", "iloop", "iloop2", "inductive sensor", "inductor",
+        "inerter", "isource", "isourceAM", "isourceC", "isourceEU",
+        "isourceN", "isourcesin", "lamp", "lasD", "lasD*",
+        "lasD-", "lasDo", "laser diode", "ldR", "leD",
+        "leD*", "leD-", "leDo", "led", "left double solder jumper",
+        "light dependent resistor", "loudspeaker", "lowpass", "lowpass2", "lowpassp",
+        "mass", "memristor", "mic", "mov", "mstline",
+        "multiwire", "nI", "nV", "ncpb", "ncpbo",
+        "ncs", "neonlampac", "neonlampcc", "ngenerator", "nground",
+        "noise current source", "noise voltage source", "nopb", "nopbc", "norator",
+        "normal closed switch", "normal open switch", "normally closed push button", "normally closed push button open", "normally open push button",
+        "normally open push button closed", "nos", "notchp", "nullator", "ohmmeter",
+        "oncs", "onos", "oosource", "open", "open double solder jumper",
+        "open jumper", "open solder jumper", "openbarrier", "opening normal closed switch", "opening normal open switch",
+        "opening switch", "oscope", "ospst", "pC", "pD",
+        "pD*", "pD-", "pDo", "pR", "pground",
+        "phR", "phaseshifter", "photodiode", "photoresistor", "piattenuator",
+        "piezoelectric", "polar capacitor", "potentiometer", "power", "push button",
+        "put", "qgenerator", "qiprobe", "qpprobe", "qvprobe",
+        "rbuzzer", "reed", "register", "relais", "resistive sensor",
+        "resistor", "resonantp", "rground", "right double solder jumper", "rmeter",
+        "rmeterwa", "sC", "sD", "sD*", "sD-",
+        "sDo", "sI", "sL", "sR", "sV",
+        "sacac", "sacdc", "saturation", "sdcac", "sdcdc",
+        "sgeneric", "sground", "shD", "shD*", "shD-",
+        "shDo", "short", "sigmoid", "sinetable", "singeneric",
+        "sinusoidal current source", "sinusoidal voltage source", "smeter", "solar", "sparkgap",
+        "spring", "spst", "sqV", "square voltage source", "squid",
+        "stroke Schottky diode", "stroke Shockley diode", "stroke TVS diode", "stroke ZZener diode", "stroke Zener diode",
+        "stroke agtobar", "stroke bidirectionaldiode", "stroke diode", "stroke gto", "stroke gtobar",
+        "stroke igct", "stroke laser diode", "stroke led", "stroke photodiode", "stroke put",
+        "stroke thyristor", "stroke triac", "stroke tunnel diode", "stroke tvsdiode", "stroke varcap",
+        "switch", "swr", "tD", "tD*", "tD-",
+        "tDo", "tV", "tacac", "tacdc", "tattenuator",
+        "tdcac", "tfullgeneric", "tgeneric", "tground", "thR",
+        "thRn", "thRp", "thermistor", "thermistor ntc", "thermistor ptc",
+        "thermocouple", "three-pins jumper", "thyristor", "tlground", "tline",
+        "tlmic", "tmultiwire", "toggle switch", "transmission line", "triac",
+        "triangle voltage source", "trx", "tunnel diode", "tvsD", "tvsD*",
+        "tvsD-", "tvsDo", "tvset", "twoport", "twoportsplit",
+        "vC", "vL", "vR", "vallpass", "vamp",
+        "varcap", "variable american inductor", "variable american resistor", "variable capacitor", "variable cute inductor",
+        "variable european inductor", "variable european resistor", "variable inductor", "variable resistor", "varistor",
+        "vcc", "vco", "vdd", "vee", "viscoe",
+        "voltage source", "voltmeter", "vphaseshifter", "vpiattenuator", "vsource",
+        "vsourceAM", "vsourceC", "vsourceEU", "vsourceN", "vsourcesin",
+        "vsourcesquare", "vsourcetri", "vss", "vtattenuator", "wbulb",
+        "wfuse", "wiggly fuse", "xgeneric", "xing", "zD",
+        "zD*", "zD-", "zDo", "zzD", "zzD*",
+        "zzD-", "zzDo",
+    )
+
+    /** 可用的 TikZ 库名 */
+    val LIBRARIES: Set<String> = setOf(
+        "3d", "angles", "animations", "arrows", "arrows.meta",
+        "automata", "babel", "backgrounds", "bending", "braids",
+        "calc", "calendar", "cd", "chains", "circuits",
+        "circuits.ee", "circuits.ee.IEC", "circuits.logic", "circuits.logic.CDH", "circuits.logic.IEC",
+        "circuits.logic.US", "datavisualization", "datavisualization.3d", "datavisualization.barcharts", "datavisualization.formats.functions",
+        "datavisualization.polar", "datavisualization.sparklines", "decorations", "decorations.footprints", "decorations.fractals",
+        "decorations.markings", "decorations.pathmorphing", "decorations.pathreplacing", "decorations.shapes", "decorations.text",
+        "er", "external", "fadings", "feynhand", "fit",
+        "fixedpointarithmetic", "folding", "fpu", "graphs", "graphs.standard",
+        "hobby", "intersections", "lindenmayersystems", "math", "matrix",
+        "mindmap", "patterns", "patterns.meta", "perspective", "petri",
+        "pgfplots.contourlua", "plothandlers", "plotmarks", "positioning", "quotes",
+        "rdf", "scopes", "shadings", "shadows", "shapes",
+        "shapes.arrows", "shapes.callouts", "shapes.gates.logic.IEC", "shapes.gates.logic.US", "shapes.geometric",
+        "shapes.misc", "shapes.multipart", "shapes.symbols", "snakes", "spy",
+        "svg.path", "through", "trees", "turtle", "views",
+    )
+}
