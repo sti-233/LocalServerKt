@@ -708,6 +708,7 @@
         layout: {},       // id -> {x, y}，只存本机
         bodies: {},       // id -> {version, body}，详情/编辑用的正文缓存
         detailCam: null,  // 进详情前的图谱视角 {zoom,x,y}，退出时还原
+        myNew: {},        // id -> true，我在这一轮里刚新建的节点（决定它摆在哪）
         booted: false
     };
 
@@ -1343,13 +1344,71 @@
         $('graphEmpty').style.display = nodes.length ? 'none' : 'block';
         if (!nodes.length) { if (S.cy) { S.cy.destroy(); S.cy = null; } return; }
 
-            // 节点渲染成「自适应长度的圆角矩形」：Cytoscape 的 round-rectangle + 自动宽度
-            // （'label'）会按标签实际像素宽撑开，短标题不会留一圈空白，长标题由 text-max-width 折行。
-            // 高度按连接数略微加高（枢纽节点还是显得重一些），宽度一律交给标签决定。
-        var els = [];
-        var missing = false;
+        // 上一次的视角：本次会话里重建过实例就用手上这份，否则用刷新前落盘的那份。
+        var keepCam = S.cam || S.savedCam;
+
+        // ---- 先定坐标，再建实例 ----
+        // 只认两种来源：本机记过的坐标、以及下面现算的新位置。
+        // 绝不再跑 cose 之类的力导向布局：它会把所有节点重新摊一遍，
+        // 别人新增一条知识点就让所有人眼前的图整块跳走，刚记住的相对位置全没了。
+        var known = {}, occupied = [];
         nodes.forEach(function (n) {
             var p = S.layout[n.id];
+            if (p && typeof p.x === 'number' && typeof p.y === 'number') {
+                known[n.id] = { x: p.x, y: p.y };
+                occupied.push(p);
+            }
+        });
+        var pending = nodes.filter(function (n) { return !known[n.id]; });
+        // 一个坐标都没有 = 第一次进这个页面（换了设备或清过站点数据）。
+        // 只有这种情况才跑一次自动布局，之后所有人的坐标都存下来了，永远走 preset。
+        var fresh = pending.length === nodes.length && !keepCam;
+
+        if (pending.length && !fresh) {
+            var center = worldCenter(keepCam);
+            // 没坐标的节点优先贴着它的邻居长出来 —— 新知识点多半是接着某一条写的，
+            // 放到旁边一眼就能看出关系；邻居也没有坐标就落到当前视口中心。
+            var anchorOf = function (id) {
+                for (var eid in S.edges) {
+                    var e = S.edges[eid];
+                    if (e.from !== id && e.to !== id) continue;
+                    var other = e.from === id ? e.to : e.from;
+                    if (known[other]) return known[other];
+                }
+                return null;
+            };
+            var taken = function (c) {
+                for (var i = 0; i < occupied.length; i++) {
+                    if (Math.abs(occupied[i].x - c.x) < 150 && Math.abs(occupied[i].y - c.y) < 56) return true;
+                }
+                return false;
+            };
+            // 从这个点往外螺旋找一个不压住别人的位置。节点是矩形，按「宽 150 / 高 56」占位。
+            var freeSpot = function (px, py) {
+                if (!taken({ x: px, y: py })) return { x: Math.round(px), y: Math.round(py) };
+                for (var t = 1; t <= 200; t++) {
+                    var r = Math.ceil(t / 8) * 96;
+                    var a = (t % 8) * Math.PI / 4;
+                    var c = { x: px + Math.cos(a) * r, y: py + Math.sin(a) * r };
+                    if (!taken(c)) return { x: Math.round(c.x), y: Math.round(c.y) };
+                }
+                return { x: Math.round(px), y: Math.round(py + 120) };
+            };
+            pending.forEach(function (n) {
+                // 自己刚建的落到眼前（屏幕中心），别人的尽量贴着邻居长出来
+                var a = (S.myNew[n.id] ? center : anchorOf(n.id)) || center;
+                var spot = freeSpot(a.x, a.y);
+                known[n.id] = spot;
+                occupied.push(spot);
+                // 立刻写回本机布局：下次刷新、换页签回来都停在这个位置，不会再"重新计算"
+                S.layout[n.id] = spot;
+                delete S.myNew[n.id];
+            });
+            persistLayout();
+        }
+
+        var els = [];
+        nodes.forEach(function (n) {
             var deg = degreeOf(n.id);
             var box = nodeBox(n.title, deg);
             var el = {
@@ -1358,8 +1417,8 @@
                     bw: box.w, bh: box.h
                 }
             };
-            if (p && typeof p.x === 'number') el.position = { x: p.x, y: p.y };
-            else missing = true;
+            // 第一次进来还没坐标，交给自动布局；其余一律用它自己那一格
+            if (known[n.id]) el.position = known[n.id];
             els.push(el);
         });
         for (var eid in S.edges) {
@@ -1376,9 +1435,6 @@
         var border = themeColor('--border', '#e4e7f0');
 
         if (S.cy) { S.cy.destroy(); S.cy = null; }
-        // 上一次的视角：本次会话里重建过实例就用手上这份，否则用刷新前落盘的那份。
-        // 首次进来两份都没有，保持自适应布局的结果。
-        var keepCam = S.cam || S.savedCam;
         S.cy = cytoscape({
             container: $('cy'),
             elements: els,
@@ -1419,8 +1475,8 @@
                 },
                 { selector: 'edge:selected', style: { 'line-color': accent, 'width': 2 } }
             ],
-            layout: missing
-                ? { name: 'cose', animate: false, randomize: true, nodeRepulsion: 22000, idealEdgeLength: 110, padding: 40 }
+            // 坐标已经全部在上面的 known 里定好了；只有「第一次进这一页」才交给 cose 摊一次。
+            layout: fresh ? { name: 'cose', animate: false, padding: 40, nodeRepulsion: 9000, idealEdgeLength: 120 }
                 : { name: 'preset', padding: 40 }
         });
 
@@ -1432,31 +1488,25 @@
             });
             persistLayout();
         }
-        if (missing) {
-            S.cy.one('layoutstop', savePositions);
-            setTimeout(savePositions, 700);
-            // 首次进来没有记忆的视角：布局会 fit 到装满画布，节点少的时候（比如五六个）
-            // 能放大到 3 倍多，一屏就两个大方块。给自适应结果压一个上限，
-            // 只在这一次生效——之后无论是用户缩放还是落盘还原，都不再动它。
-            if (!keepCam) {
-                // cose 在 animate:false 时是同步跑完的，所以构造返回时已经 fit 过了；
-                // 再挂 layoutstop 只是为了兜住异步布局的浏览器，两处都做，clamp 只做一次。
-                var clamped = false;
-                var clampOnce = function () {
-                    if (clamped || !S.cy || S.camLock) return;
-                    clamped = true;
-                    var z = S.cy.zoom();
-                    if (z > FIT_MAX_ZOOM) {
-                        S.camLock = true;
-                        S.cy.zoom(FIT_MAX_ZOOM);
-                        S.cy.center();
-                        S.cam = camOf();
-                        S.camLock = false;
-                    }
-                };
-                S.cy.one('layoutstop', clampOnce);
-                clampOnce();
-            }
+        // 第一次进这个页面（本机一个坐标都没有）：没有可还原的视角，就自适应一次把图摆进画布。
+        // 只做这一次 —— 后面所有人拿到坐标后都走 preset，图不会自己动。
+        if (fresh) {
+            savePositions();
+            var clamped = false;
+            var clampOnce = function () {
+                if (clamped || !S.cy || S.camLock) return;
+                clamped = true;
+                var z = S.cy.zoom();
+                if (z > FIT_MAX_ZOOM) {
+                    S.camLock = true;
+                    S.cy.zoom(FIT_MAX_ZOOM);
+                    S.cy.center();
+                    S.cam = camOf();
+                    S.camLock = false;
+                }
+            };
+            // fit 之后节点少的时候能放大到 3 倍多，一屏就两个大方块，压一个上限
+            clampOnce();
         }
         S.cy.on('dragfree', 'node', function () {
             var n = this, p = n.position();
@@ -1676,7 +1726,21 @@
         var p = S.cy.pan();
         return { zoom: S.cy.zoom(), x: p.x, y: p.y };
     }
+
+    // 「眼前这一屏」的中心在图坐标系里的位置。
+    // 没人手动摆过位置的新知识点就长在这里 —— 新建完一抬头就能看见，
+    // 而不是被丢到画布某个看不见的角落（或者被力导向布局挪到别处）。
+    function worldCenter(cam) {
+        var c = cam || S.cam || S.savedCam;
+        var w = 0, h = 0;
+        var box = $('cy');
+        if (box) { w = box.clientWidth || 0; h = box.clientHeight || 0; }
+        if (!c) return { x: w / 2, y: h / 2 };
+        // 屏幕坐标 → 图坐标：(屏幕 - 平移) / 缩放
+        return { x: (w / 2 - c.x) / c.zoom, y: (h / 2 - c.y) / c.zoom };
+    }
     var CAM_MS = 220;
+
     function applyCam(c, animate) {
         if (!S.cy || !c) return;
         // 还原过程中会触发 viewport 事件，若让它顺手写回 S.cam，
@@ -2348,6 +2412,9 @@
                     done();
                     if (!data.__ok) { toast(data.error || '保存失败', true); return; }
                     S.nodes[data.node.id] = data.node;
+                    // 先记上「这是我刚建的」、并且此刻的视角：renderGraph 会据此把它摆在屏幕中心
+                    S.myNew[data.node.id] = true;
+                    S.cam = camOf() || S.cam;
                     // 刚存的正文直接进缓存，省掉紧跟其后的详情/编辑再拉一次
                     S.bodies[data.node.id] = { version: data.node.version, body: form.body };
                     S.rev = Math.max(S.rev, data.rev || 0);
