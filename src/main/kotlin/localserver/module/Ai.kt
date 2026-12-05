@@ -68,8 +68,10 @@ object Ai {
 - 行内公式用 $...$，独立成行的公式用单独一行的 $$...$$ 包住（$$ 必须自己占行，不要跟中文挤在同一行，否则渲染不出来）。
 - 化学式用 mhchem：$\ce{2H2 + O2 -> 2H2O}$，不要手写上下标去模拟。
 - 画图用代码块并标语言：```tikz / ```circuitikz / ```forest。**不要写 \usepackage**（会报 "Can be used only in preamble"），中文可以直接写在图里由前端处理。TikZ 库写在围栏那一行的方括号里（```tikz [positioning,calc]），电路样式同理（```circuitikz [european]）。
-- 电路图（```circuitikz）特别注意，这三条是最常见的编译失败原因：
-  - **元件名用英文全拼**：ammeter（电流表）、voltmeter（电压表）、ohmmeter（欧姆表）、R、C、L、battery1、lamp、switch。写成 ameter/voltmeter 的缩写或凭感觉拼，会报 `I do not know the key '/tikz/xxx'`，整张图直接变成破图。
+- 电路图（```circuitikz）特别容易编译失败，题目基本都在这几条上：
+  - **元件名只能从下面这张表里取**，写表外的名字会报 `I do not know the key '/tikz/xxx'`，整张图直接变破图。单字母别名只有 R C L V I D 这几个，**没有 A（电流表）也没有 s（开关）** —— 按 R/V 的规律顺推 A、s 是最常见的错法：
+    电阻 R｜电容 C｜电感 L｜电压表 voltmeter｜电流表 ammeter｜电池 battery1｜灯泡 lamp｜导线 short｜断开 open｜开关 closing switch（闭合）/ opening switch（断开）/ switch（两者皆可）｜二极管 full diode｜电位器 potentiometer｜可变电阻 vR
+  - 画电路只用 `to[...]` 元件，**不要用 `\node` 摆元件**；连线用 `\draw (x,y) to[...] (x2,y2);`，坐标取整数格。
   - **european / american 是 circuitikz 的样式，不是 TikZ 库**：写成 ```circuitikz [european]，或 `\begin{circuitikz}[european]`。放进 `\usetikzlibrary{}` 会报 "I did not find the tikz library 'european'"。
   - **\draw 必须待在环境里**：`\begin{circuitikz}` … `\end{circuitikz}`。漏了会被自动补一层，但补出来的环境不带你想要的选项，所以还是自己写全。
 - 画图只用 `\draw`、`to[...]`、`\node` 这些 TikZ 自带的东西，别引用外部图片或 `\input`。

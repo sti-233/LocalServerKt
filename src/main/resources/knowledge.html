@@ -577,10 +577,14 @@
                 <br>要额外装 TikZ 库，写在开头那一行的方括号里：
                 <code>```tikz [positioning,calc]</code>。<b>不要在正文里写 <code>\usepackage</code></b>，会编译失败。
                 <br>电路图想要欧式符号，写 <code>```circuitikz [european]</code>（写在方括号里，别写进正文当选项）。
-                <b>元件名用英文全拼</b>：<code>ammeter</code> 电流表、<code>voltmeter</code> 电压表、<code>ohmmeter</code> 欧姆表，
-                拼错会报 <code>I do not know the key '/tikz/xxx'</code>。
+                <br><b>元件名只有下面这些能用</b>（写别的会报 <code>I do not know the key '/tikz/xxx'</code>，整张图变破图）：
+                电阻 <code>R</code>、电容 <code>C</code>、电感 <code>L</code>、电压表 <code>voltmeter</code>、
+                电流表 <code>ammeter</code>、电池 <code>battery1</code>、灯泡 <code>lamp</code>、导线 <code>short</code>、
+                断开 <code>open</code>、开关 <code>closing switch</code> / <code>opening switch</code>、
+                二极管 <code>full diode</code>、电位器 <code>potentiometer</code>、可变电阻 <code>vR</code>。
+                <b>单字母别名只有 R、C、L、V、I、D</b>，电流表没有 <code>A</code>、开关没有 <code>s</code>。
                 <br>正文里只写 <code>\draw</code>/<code>\node</code> 而忘了包 <code>\begin{tikzpicture}</code> 也没关系，
-                会自动补上环境。
+                会自动补上环境，但补出来的环境不带你想要的选项，所以还是自己写全。
                 <br>编译失败时图的位置会显示一个破了的小图标，看一眼代码里的报错就能改。
                 例子：
                 <code>```circuitikz</code> 里写 <code>\draw (0,0) to[R=电阻] (2,0);</code>
@@ -2193,7 +2197,7 @@
             case 'src': return insertBlock('```\n代码\n```\n');
             // 画图：都插一段能直接编译的最小例子，让人从「能出图」开始改，而不是面对空白
             case 'tikz': return insertBlock('```tikz\n\\begin{tikzpicture}[every node/.style={draw,rounded corners}]\n\\node (a) at (0,0) {起点};\n\\node (b) at (0,-1.5) {终点};\n\\draw[->] (a) -- (b);\n\\end{tikzpicture}\n```\n');
-            case 'circuitikz': return insertBlock('```circuitikz\n\\begin{circuitikz}[european]\n\\draw (0,0) to[R=R1] (2,0) to[C=C1] (4,0);\n\\end{circuitikz}\n```\n');
+            case 'circuitikz': return insertBlock('```circuitikz\n\\begin{circuitikz}[european]\n\\draw (0,0) to[battery1] (2,0) to[closing switch] (4,0) to[R=R1] (6,0);\n\\end{circuitikz}\n```\n');
             case 'forest': return insertBlock('```forest\n\\begin{forest}\n[根 [子节点 A] [子节点 B]]\n\\end{forest}\n```\n');
             // 公式：不再插现成的 $x$ 占位符，直接开公式编辑器（符号面板 + 实时预览）
             case 'mitex': openTexEditor('', false); return;
