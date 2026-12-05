@@ -23,9 +23,14 @@
         // 单张图的编译上限：默认 3 秒太紧，circuitikz/forest 首次要现装宏包，放宽到 60 秒。
         // assetBaseUrl 一律不设 —— 让它自己从 script.src 推；显式设过一次会让 worker 取不到文件。
         //
-        // addToPreamble 里塞了两样东西：
+        // addToPreamble 里塞了三样东西：
         //   1) amsmath/amssymb —— 裸 TeX 环境没加载它们，`$R_{\text{滑}}$` 会报
         //      `Undefined control sequence \text`、`\dfrac` 同样报错，整个代码块变破图。
+        //   1b) mhchem —— 页面正文里的 `\ce{}` 由 KaTeX 的 mhchem 扩展渲染，但 TikZ 代码块
+        //      走的是真 TeX，没有这个包，`\node at (0,0) {$\ce{AgCl}$};` 会报
+        //      `! Undefined control sequence. \ce`，整张图变破图。「沉淀溶解平衡」那张就
+        //      栽在这里：正文写化学式写惯了，画图时顺手把 `\ce{}` 也写进去了。
+        //      所以在这里补上，让图里的化学式和正文用同一套写法。
         //   2) 重定义 \drawmeteringcircle —— circuitikz 的 ammeter/voltmeter 默认在圆环里
         //      画一根斜箭头当表针，国内教材的 A/V 表就是个光圆环加字母。原定义只画两根
         //      引线、一个圆和那根箭头，这里去掉箭头部分、其余原样抄回来。
@@ -41,6 +46,7 @@
             tex: {
                 addToPreamble:
                     '\\usepackage{amsmath,amssymb}\n' +
+                    '\\usepackage[version=4]{mhchem}\n' +
                     '\\makeatletter\n' +
                     '\\long\\def\\drawmeteringcircle{%\n' +
                     '  \\pgfpathmoveto{\\pgfpoint{\\pgf@circ@res@left}{\\pgf@circ@res@zero}}%\n' +
@@ -1182,6 +1188,17 @@
         // 用了 axis / \addplot 却没声明 pgfplots：自动补上，否则报 `Environment axis undefined`
         if (pkgList.indexOf('pgfplots') < 0 && TIKZ_PGFPLOTS_RE.test(body)) {
             pkgList.push('pgfplots');
+            pkgs = pkgList.join(',');
+        }
+        // 同理：围栏写 ```tikz 但正文里是 circuitikz / forest 环境，宏包也得跟着补。
+        // 只按语言装配的话会报 `! LaTeX Error: Environment circuitikz undefined.`，
+        // 而这个错看图看不出来（就是一个破图图标），还容易被当成符号写错了。
+        if (pkgList.indexOf('circuitikz') < 0 && /\\begin\s*\{circuitikz\}/.test(body)) {
+            pkgList.push('circuitikz');
+            pkgs = pkgList.join(',');
+        }
+        if (pkgList.indexOf('forest') < 0 && /\\begin\s*\{forest\}/.test(body)) {
+            pkgList.push('forest');
             pkgs = pkgList.join(',');
         }
         if (!TIKZ_ENV_RE.test(body) && !/\\begin\s*\{axis\}/.test(body)) {
