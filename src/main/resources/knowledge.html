@@ -23,7 +23,7 @@
         // 单张图的编译上限：默认 3 秒太紧，circuitikz/forest 首次要现装宏包，放宽到 60 秒。
         // assetBaseUrl 一律不设 —— 让它自己从 script.src 推；显式设过一次会让 worker 取不到文件。
         //
-        // addToPreamble 里塞了三样东西：
+        // addToPreamble 里塞了两样东西：
         //   1) amsmath/amssymb —— 裸 TeX 环境没加载它们，`$R_{\text{滑}}$` 会报
         //      `Undefined control sequence \text`、`\dfrac` 同样报错，整个代码块变破图。
         //   2) 重定义 \drawmeteringcircle —— circuitikz 的 ammeter/voltmeter 默认在圆环里
@@ -32,6 +32,8 @@
         //      \makeatletter 必须有，@ 是命令名的一部分；函数体内的 % 也不能省略，
         //      否则换行会变成空格跳进 \pgfpathlineto 的参数里。
         //      依赖 circuitikz 的内部宏（\pgf@circ@res@left 等），升级宏包时要重新核对。
+        // 电感画法（GB/T 4728.4 = 半圆串）不在这里设：`[european]` 样式会在 preamble 之后
+        // 把它盖回实心矩形，所以每张电路图由 gbInductorStyle() 在环境里补一句 \ctikzset。
         window.TikzJaxOptions = {
             renderTimeout: 60000,
             maxRetries: 0,
@@ -608,11 +610,23 @@
                 <br>要额外装 TikZ 库，写在开头那一行的方括号里：
                 <code>```tikz [positioning,calc]</code>。<b>不要在正文里写 <code>\usepackage</code></b>，会编译失败。
                 <br>电路图想要欧式符号，写 <code>```circuitikz [european]</code>（写在方括号里，别写进正文当选项）。
+                <br><b>符号按 GB/T 4728 画</b>（这部国标等同采用 IEC 60617，是国内教材的依据）。
+                有几处美标和国标长得不一样，选错了整张图就是"进口设备图纸"的样子：
+                <br>· <b>电阻 = 空矩形</b>（<code>to[R]</code>），锯齿线是美标；
+                <br>· <b>电感 = 四个半圆串</b>（<code>to[L]</code>），渲染端已全局设了 <code>american inductors</code>，
+                欧式默认的实心矩形是旧版 IEC 形式；
+                <br>· <b>二极管 = 空心三角形 + 一条短线</b>，用 <code>empty diode</code>，<code>full diode</code> 是实心三角（美标）；
+                <br>· <b>电池 = 长线正极、短线负极</b>，<code>battery1</code> 就是一长一短，要强调负极画粗线用 <code>battery2</code>；
+                <br>· <b>开关按"未通电常态"画</b>：动合(常开)画成断开 → <code>normal open switch</code>；
+                动断(常闭)画成闭合 → <code>normal closed switch</code>。<code>opening switch</code> / <code>closing switch</code>
+                带一根小箭头，那是美标画法，教材里没有；
+                <br>· <b>电容 = 两条平行等长线</b>（<code>to[C]</code>），有极性再加 <code>+</code> 号（<code>eC</code>）；
+                <br>· <b>导线连通才画点</b>：连通的交叉处写 <code>\node[circ]{};</code>，只是跨越不连通就不画点。
                 <br><b>元件名只有下面这些能用</b>（写别的会报 <code>I do not know the key '/tikz/xxx'</code>，整张图变破图）：
                 电阻 <code>R</code>、电容 <code>C</code>、电感 <code>L</code>、电压表 <code>voltmeter</code>、
                 电流表 <code>ammeter</code>、电池 <code>battery1</code>、灯泡 <code>lamp</code>、导线 <code>short</code>、
-                断开 <code>open</code>、开关 <code>closing switch</code> / <code>opening switch</code>、
-                二极管 <code>full diode</code>、<b>滑动变阻器 <code>potentiometer</code></b>。
+                二极管 <code>empty diode</code>、开关 <code>normal open switch</code> / <code>normal closed switch</code>、
+                <b>滑动变阻器 <code>potentiometer</code></b>。
                 <b>单字母别名只有 R、C、L、V、I、D</b>，电流表没有 <code>A</code>、开关没有 <code>s</code>。
                 <br><b>滑动变阻器用 <code>potentiometer</code>，别用 <code>vR</code></b>：<code>vR</code> 是"矩形 + 一根斜插箭头"，
                 那是可变电阻箱；<code>potentiometer</code> 才是矩形上方带滑动触点的教材式符号。
@@ -1108,7 +1122,9 @@
     // 方括号里混着两种东西：TikZ 库（positioning/calc/arrows.meta…）走 \usetikzlibrary，
     // circuitikz 的样式（european/american）只能写成 \begin{circuitikz}[european]。
     // 早先把整串都当库名传给 TikZJax，european 会报「I did not find the tikz library」。
-    var TIKZ_CIRCUIT_STYLES = ['european', 'american', 'siunitx'];
+    // `american inductors` / `cute inductors` 是左右电感的画法：欧式默认把电感画成实心矩形
+    // （老版 IEC 形式），而 GB/T 4728.4 规定线圈「符号类别为半圆」，教材里也一直是半圆串。
+    var TIKZ_CIRCUIT_STYLES = ['european', 'american', 'siunitx', 'american inductors', 'cute inductors'];
     // 方括号里写的这些是**宏包**而不是 TikZ 库：`[pgfplots]` 传给 \usetikzlibrary 会报
     // 「I did not find the tikz library 'pgfplots'」，整张图破掉。分开收。
     var TIKZ_PACKAGE_OPTS = ['pgfplots'];
@@ -1157,6 +1173,7 @@
             // 自己写了 \begin{circuitikz} 但没带选项，把围栏上的 european 补进去
             body = body.replace(/\\begin\s*\{circuitikz\}/, '\\begin{circuitikz}[' + styles.join(',') + ']');
         }
+        if (lang === 'circuitikz') body = gbInductorStyle(body);
         var masked = tikzMaskCJK(body);
         TIKZ_MAPS[id] = masked.map;
         var attrs = ' class="tikz"';
@@ -1168,6 +1185,19 @@
         return '<div class="tikzBlock" data-tk="' + id + '"><pre' + attrs + '>' + esc(masked.tex) + '</pre></div>';
     }
 
+    // 电感的国标画法。GB/T 4728.4 里线圈的「符号类别为半圆」，教材画的也是四个半圆串；
+    // 而 circuitikz 的 `european` 样式把电感画成**实心矩形**（旧版 IEC 形式）。颜色以外的差别
+    // 全在这一个键上，所以每张电路图都补一句 \ctikzset{american inductors}。
+    // 不能只放 preamble：`[european]` 是 \tikzset 风格，会在 preamble 之后重新盖掉它。
+    // 必须紧跟在 \begin{circuitikz}[...] 后面（那时 circuitikz 已装载，键才有定义）。
+    var GB_INDUCTOR_STYLE = '\\ctikzset{american inductors}';
+    function gbInductorStyle(body) {
+        if (!/\\begin\s*\{circuitikz\}/.test(body)) return body;
+        if (body.indexOf(GB_INDUCTOR_STYLE) >= 0) return body;   // 作者自己写过了，不重复插
+        // 作者显式要了美标电感就不动他
+        if (/\[[^\]]*\bcute inductors\b[^\]]*\]/.test(body)) return body;
+        return body.replace(/(\\begin\s*\{circuitikz\}(?:\s*\[[^\]]*\])?)/, '$1\n' + GB_INDUCTOR_STYLE);
+    }
     // 编译完的块把占位符换回汉字。
     // 时机很难掐：插件插完 SVG 还会再摸一遍（重新序列化做主题归一化），
     // 那一刻会把我们换上去的汉字冲回占位符。所以不认「插完就换」，
@@ -2284,7 +2314,7 @@
             case 'src': return insertBlock('```\n代码\n```\n');
             // 画图：都插一段能直接编译的最小例子，让人从「能出图」开始改，而不是面对空白
             case 'tikz': return insertBlock('```tikz\n\\begin{tikzpicture}[every node/.style={draw,rounded corners}]\n\\node (a) at (0,0) {起点};\n\\node (b) at (0,-1.5) {终点};\n\\draw[->] (a) -- (b);\n\\end{tikzpicture}\n```\n');
-            case 'circuitikz': return insertBlock('```circuitikz\n\\begin{circuitikz}[european]\n\\draw (0,0) to[battery1] (2,0) to[closing switch] (4,0) to[R=R1] (6,0);\n\\end{circuitikz}\n```\n');
+            case 'circuitikz': return insertBlock('```circuitikz\n\\begin{circuitikz}[european]\n\\draw (0,0) to[battery1, l=$E$] (0,2) to[normal open switch, l=$S$] (2,2) to[R, l=$R$] (4,2) to[short] (4,0) to[short] (0,0);\n\\end{circuitikz}\n```\n');
             case 'forest': return insertBlock('```forest\n\\begin{forest}\n[根 [子节点 A] [子节点 B]]\n\\end{forest}\n```\n');
             // 公式：不再插现成的 $x$ 占位符，直接开公式编辑器（符号面板 + 实时预览）
             case 'mitex': openTexEditor('', false); return;
