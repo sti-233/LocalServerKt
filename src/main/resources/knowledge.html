@@ -23,15 +23,36 @@
         // 单张图的编译上限：默认 3 秒太紧，circuitikz/forest 首次要现装宏包，放宽到 60 秒。
         // assetBaseUrl 一律不设 —— 让它自己从 script.src 推；显式设过一次会让 worker 取不到文件。
         //
-        // addToPreamble 里塞 amsmath：TikZJax 的裸 TeX 环境没加载它，于是
-        // `$R_{\text{滑}}$` 报 `Undefined control sequence \text`、`$\dfrac{}{}$` 同样报错，
-        // 整个代码块变成破图。这两个宏在数学写作里太常用，与其让每个作者绕开，
-        // 不如在这里统一引进来（amsmath/amssymb 都在 tex_files 里，不会多下载什么）。
+        // addToPreamble 里塞了三样东西：
+        //   1) amsmath/amssymb —— 裸 TeX 环境没加载它们，`$R_{\text{滑}}$` 会报
+        //      `Undefined control sequence \text`、`\dfrac` 同样报错，整个代码块变破图。
+        //   2) 重定义 \drawmeteringcircle —— circuitikz 的 ammeter/voltmeter 默认在圆环里
+        //      画一根斜箭头当表针，国内教材的 A/V 表就是个光圆环加字母。原定义只画两根
+        //      引线、一个圆和那根箭头，这里去掉箭头部分、其余原样抄回来。
+        //      \makeatletter 必须有，@ 是命令名的一部分；函数体内的 % 也不能省略，
+        //      否则换行会变成空格跳进 \pgfpathlineto 的参数里。
+        //      依赖 circuitikz 的内部宏（\pgf@circ@res@left 等），升级宏包时要重新核对。
         window.TikzJaxOptions = {
             renderTimeout: 60000,
             maxRetries: 0,
             restartWorkerOnFail: true,
-            tex: { addToPreamble: '\\usepackage{amsmath,amssymb}\n' }
+            tex: {
+                addToPreamble:
+                    '\\usepackage{amsmath,amssymb}\n' +
+                    '\\makeatletter\n' +
+                    '\\long\\def\\drawmeteringcircle{%\n' +
+                    '  \\pgfpathmoveto{\\pgfpoint{\\pgf@circ@res@left}{\\pgf@circ@res@zero}}%\n' +
+                    '  \\pgfpathlineto{\\pgfpoint{.9\\pgf@circ@res@left}{\\pgf@circ@res@zero}}%\n' +
+                    '  \\pgfpathmoveto{\\pgfpoint{.9\\pgf@circ@res@right}{\\pgf@circ@res@zero}}%\n' +
+                    '  \\pgfpathlineto{\\pgfpoint{\\pgf@circ@res@right}{\\pgf@circ@res@zero}}%\n' +
+                    '  \\pgfusepath{draw}%\n' +
+                    '  \\pgfscope\n' +
+                    '    \\pgf@circ@setlinewidth{bipoles}{\\pgfstartlinewidth}%\n' +
+                    '    \\pgfpathcircle{\\pgfpointorigin}{.9\\pgf@circ@res@up}%\n' +
+                    '    \\pgf@circ@draworfill\n' +
+                    '  \\endpgfscope}%\n' +
+                    '\\makeatother\n'
+            }
         };
     </script>
     <script src="/resources/lib/tikzjax/tikzjax.min.js" defer></script>
@@ -591,16 +612,19 @@
                 电阻 <code>R</code>、电容 <code>C</code>、电感 <code>L</code>、电压表 <code>voltmeter</code>、
                 电流表 <code>ammeter</code>、电池 <code>battery1</code>、灯泡 <code>lamp</code>、导线 <code>short</code>、
                 断开 <code>open</code>、开关 <code>closing switch</code> / <code>opening switch</code>、
-                二极管 <code>full diode</code>、电位器 <code>potentiometer</code>、可变电阻 <code>vR</code>。
+                二极管 <code>full diode</code>、<b>滑动变阻器 <code>potentiometer</code></b>。
                 <b>单字母别名只有 R、C、L、V、I、D</b>，电流表没有 <code>A</code>、开关没有 <code>s</code>。
+                <br><b>滑动变阻器用 <code>potentiometer</code>，别用 <code>vR</code></b>：<code>vR</code> 是"矩形 + 一根斜插箭头"，
+                那是可变电阻箱；<code>potentiometer</code> 才是矩形上方带滑动触点的教材式符号。
                 <br>正文里只写 <code>\draw</code>/<code>\node</code> 而忘了包 <code>\begin{tikzpicture}</code> 也没关系，
                 会自动补上环境，但补出来的环境不带你想要的选项，所以还是自己写全。
                 <br>编译失败时图的位置会显示一个破了的小图标，看一眼代码里的报错就能改。
                 <br><b>排得好看</b>：电路必须带电源并围成闭环（<code>battery1</code> 画在左边竖着走），
                 元件沿同一条边横着排、间距 2 个单位；电压表用两条 <code>to[short]</code> 引线接在被测元件的正上方，
                 别拐三道弯，而且引线要抬到比元件高 1.6 个单位（元件在 y=2 就把表放 y=3.6），只抬 1 的话表会压到下面的电阻上。
-                <br><b>电表不要加标签</b>：欧式符号的圆环里本来就印着 A / V（旁边那根斜箭头是表针），
-                再写 <code>l=$A$</code> 就是同一个字母出现两次。同图有多块同类表要区分时才用下标 <code>l=$A_1$</code>。
+                <br><b>电表就是光圆环 + 里面的 A/V 字母</b>，不加标签。渲染端已经去掉了 circuitikz 默认画的
+                斜箭头表针，<code>to[ammeter]</code> 出来就是教材的样子；
+                再写 <code>l=$A$</code> 反而让同一个字母出现两次。同图有多块同类表要区分时才用下标 <code>l=$A_1$</code>。
                 <br><b>标签</b>一律写 <code>l=$...$</code>（元件上方），<code>l_=</code> 会压到导线上 ——
                 唯一例外是被电压表桥跨住的那一段，把它的标签改成 <code>l_=</code> 就能给上方的表让位。
                 标准写法（外接法，电压表只跨 <code>R_x</code>）：
