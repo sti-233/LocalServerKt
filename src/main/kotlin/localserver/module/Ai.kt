@@ -74,6 +74,25 @@ object Ai {
   - 画电路只用 `to[...]` 元件，**不要用 `\node` 摆元件**；连线用 `\draw (x,y) to[...] (x2,y2);`，坐标取整数格。
   - **european / american 是 circuitikz 的样式，不是 TikZ 库**：写成 ```circuitikz [european]，或 `\begin{circuitikz}[european]`。放进 `\usetikzlibrary{}` 会报 "I did not find the tikz library 'european'"。
   - **\draw 必须待在环境里**：`\begin{circuitikz}` … `\end{circuitikz}`。漏了会被自动补一层，但补出来的环境不带你想要的选项，所以还是自己写全。
+  - **必须有电源并画成闭环**。没有 `battery1` 的一段导线挂着两个元件，看着像截了半张图，读者根本不知道电流从哪来。起点就写 `E`，让它从左边竖着走，整个电路围成一个矩形。
+  - **元件沿一条边横着排**，间距 2 个单位（`(0,2) to[battery1] (0,0)` 是竖边，`(0,2) to[ammeter] (2,2)` 是横边），别把元件塞在 1×1 的格子里 —— 那样标签会和元件重叠。
+  - **电压表画在被测元件的正上方**，用两条 `to[short]` 引线接到被测段的两端，形状是明显的"桥"，一眼能看出跨的是哪一段。跨 A+R 还是只跨 R，就是内接/外接的区别，别用拐三道弯的引线。
+  - **标签一律用 `l=${'$'}...${'$'}`（写在元件上方）**，别用 `l_=`（下方），下方会和导线压在一起。
+  - 需要画电流方向时，单独一条 `\draw[->] (x,y) -- (x,y2) node[midway,right] {${'$'}I${'$'}};` 放在电路右侧，不要插进主回路里。
+  - **接口电路的标准排版**照着下面这段改元件名字即可（电源在左竖走、元件沿顶边横排、电压表跨在上方）：
+    ```circuitikz
+    \begin{circuitikz}[european]
+    \draw (0,0) to[battery1, l=${'$'}E${'$'}] (0,2)
+          to[ammeter, l=${'$'}A${'$'}] (2,2)
+          to[R, l=${'$'}R_x${'$'}] (4,2)
+          to[short] (4,0)
+          to[short] (0,0);
+    \draw (0,2) to[short] (0,3)
+          to[voltmeter, l=${'$'}V${'$'}] (4,3)
+          to[short] (4,2);
+    \end{circuitikz}
+    ```
+    上面是内接法（电压表跨 A+R）。外接法只改一处：电压表左边的引线起点从 `(0,2)` 挪到 `(2,2)`，表示只跨 ${'$'}R_x${'$'}。
 - 画图只用 `\draw`、`to[...]`、`\node` 这些 TikZ 自带的东西，别引用外部图片或 `\input`。
 - 代码块标好语言（```kotlin、```bash）；表格用标准 Markdown 管道表；标题从 ## 起（# 是页面标题，正文里别用）。"""
 
