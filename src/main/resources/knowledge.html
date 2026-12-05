@@ -574,8 +574,13 @@
             <p style="font-size:12.5px;color:var(--muted);line-height:1.7">
                 <b>画图（TikZ）</b>：图形是浏览器里现编译的，第一次用某个宏包会等几秒。
                 图里的中文直接写就行，会自动换掉再编译回去，不用管。
-                <br>要额外装宏包或 TikZ 库，写在开头那一行的方括号里：
+                <br>要额外装 TikZ 库，写在开头那一行的方括号里：
                 <code>```tikz [positioning,calc]</code>。<b>不要在正文里写 <code>\usepackage</code></b>，会编译失败。
+                <br>电路图想要欧式符号，写 <code>```circuitikz [european]</code>（写在方括号里，别写进正文当选项）。
+                <b>元件名用英文全拼</b>：<code>ammeter</code> 电流表、<code>voltmeter</code> 电压表、<code>ohmmeter</code> 欧姆表，
+                拼错会报 <code>I do not know the key '/tikz/xxx'</code>。
+                <br>正文里只写 <code>\draw</code>/<code>\node</code> 而忘了包 <code>\begin{tikzpicture}</code> 也没关系，
+                会自动补上环境。
                 <br>编译失败时图的位置会显示一个破了的小图标，看一眼代码里的报错就能改。
                 例子：
                 <code>```circuitikz</code> 里写 <code>\draw (0,0) to[R=电阻] (2,0);</code>
@@ -779,10 +784,12 @@
         var text = String(src || '').replace(/\r\n/g, '\n');
         var blocks = [];
         // 代码块先摘出来，免得里面的 # * $ 被后面的规则改写
-        text = text.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, function (m, lang, code) {
-            var l = String(lang || '').toLowerCase();
+        // info 整行都要，只认语言名会把围栏上的 [positioning] 当正文第一行丢给 TeX
+        // （实测报 `! Undefined control sequence.`，图直接破掉）。
+        text = text.replace(/```([^\n`]*)\n?([\s\S]*?)```/g, function (m, info, code) {
+            var l = String(info || '').trim().split(/\s+/)[0].toLowerCase();
             if (l === 'tikz' || l === 'tikzpicture' || l === 'circuitikz' || l === 'forest') {
-                blocks.push(tikzBlockHtml(l, code));
+                blocks.push(tikzBlockHtml(String(info || '').trim(), code));
             } else {
                 blocks.push('<pre><code>' + esc(code.replace(/\n$/, '')) + '</code></pre>');
             }
@@ -1021,18 +1028,49 @@
     //   ```circuitikz               电路图（自动装 circuitikz）
     //   ```forest                   树（自动装 forest）
     //   ```tikz [positioning,calc]  额外装 TikZ 库
+    //   ```circuitikz [european]    欧式符号（这是 circuitikz 的样式选项，不是 TikZ 库）
+    //
+    // 方括号里混着两种东西：TikZ 库（positioning/calc/arrows.meta…）走 \usetikzlibrary，
+    // circuitikz 的样式（european/american）只能写成 \begin{circuitikz}[european]。
+    // 早先把整串都当库名传给 TikZJax，european 会报「I did not find the tikz library」。
+    var TIKZ_CIRCUIT_STYLES = ['european', 'american', 'siunitx'];
+    // 没写环境直接甩 \draw / \node 的写法很常见（AI 和人都这么写），自动补一层环境。
+    // 不补的话 TeX 报 `! Undefined control sequence.`，图直接破掉。
+    var TIKZ_ENV_RE = /\\begin\s*\{(tikzpicture|circuitikz|forest)\}/;
     function tikzBlockHtml(info, code) {
         var id = 'tk' + (++TK_SEQ) + '_' + Math.floor(Math.random() * 1e6);
         var m = /^([a-z]+)\s*(\[[^\]]*\])?/i.exec(String(info || '').trim());
         var lang = m ? m[1].toLowerCase() : 'tikz';
-        var libs = m && m[2] ? m[2].slice(1, -1).replace(/\s+/g, '') : '';
+        var opts = (m && m[2] ? m[2].slice(1, -1) : '').split(',').map(function (s) {
+            return s.trim();
+        }).filter(Boolean);
+        var styles = [], libs = [];
+        for (var oi = 0; oi < opts.length; oi++) {
+            if (TIKZ_CIRCUIT_STYLES.indexOf(opts[oi].toLowerCase()) >= 0) styles.push(opts[oi]);
+            else libs.push(opts[oi]);
+        }
         var pkgs = lang === 'circuitikz' ? 'circuitikz' : lang === 'forest' ? 'forest' : '';
         var body = String(code || '').replace(/\n$/, '');
+        if (!TIKZ_ENV_RE.test(body)) {
+            // 补齐环境：\draw 只能活在 tikzpicture / circuitikz 里，forest 靠方括号语法
+            if (lang === 'circuitikz') {
+                var begin = '\\begin{circuitikz}' + (styles.length ? '[' + styles.join(',') + ']' : '');
+                body = begin + '\n' + body + '\n\\end{circuitikz}';
+                styles = [];
+            } else if (lang === 'forest') {
+                body = '\\begin{forest}\n' + body + '\n\\end{forest}';
+            } else {
+                body = '\\begin{tikzpicture}\n' + body + '\n\\end{tikzpicture}';
+            }
+        } else if (styles.length && lang === 'circuitikz' && !/\\begin\s*\{circuitikz\}\s*\[/.test(body)) {
+            // 自己写了 \begin{circuitikz} 但没带选项，把围栏上的 european 补进去
+            body = body.replace(/\\begin\s*\{circuitikz\}/, '\\begin{circuitikz}[' + styles.join(',') + ']');
+        }
         var masked = tikzMaskCJK(body);
         TIKZ_MAPS[id] = masked.map;
         var attrs = ' class="tikz"';
         if (pkgs) attrs += ' data-tex-packages="' + esc(pkgs) + '"';
-        if (libs) attrs += ' data-tikz-libraries="' + esc(libs) + '"';
+        if (libs.length) attrs += ' data-tikz-libraries="' + esc(libs.join(',')) + '"';
         // 块 id 挂在外层 div 上：里面那个 <pre> 编译完会被插件整个换掉，
         // 挂在 pre 上的话等出图时就已经读不到了。pre 的 dataset 还会被插件当选项解析，
         // 多塞一个自定义键不保险。

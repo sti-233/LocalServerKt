@@ -67,7 +67,12 @@ object Ai {
 知识点正文的格式要求（渲染器是自写的 Markdown + KaTeX，别用别的方言）：
 - 行内公式用 $...$，独立成行的公式用单独一行的 $$...$$ 包住（$$ 必须自己占行，不要跟中文挤在同一行，否则渲染不出来）。
 - 化学式用 mhchem：$\ce{2H2 + O2 -> 2H2O}$，不要手写上下标去模拟。
-- 画图用代码块并标语言：```tikz / ```circuitikz / ```forest。宏包与库写在代码块第一行的方括号里，例如 ```circuitikz 后面 [european]、需要定位就用 [positioning,calc]。**不要写 \usepackage**（会报 "Can be used only in preamble"），中文可以直接写在图里由前端处理。
+- 画图用代码块并标语言：```tikz / ```circuitikz / ```forest。**不要写 \usepackage**（会报 "Can be used only in preamble"），中文可以直接写在图里由前端处理。TikZ 库写在围栏那一行的方括号里（```tikz [positioning,calc]），电路样式同理（```circuitikz [european]）。
+- 电路图（```circuitikz）特别注意，这三条是最常见的编译失败原因：
+  - **元件名用英文全拼**：ammeter（电流表）、voltmeter（电压表）、ohmmeter（欧姆表）、R、C、L、battery1、lamp、switch。写成 ameter/voltmeter 的缩写或凭感觉拼，会报 `I do not know the key '/tikz/xxx'`，整张图直接变成破图。
+  - **european / american 是 circuitikz 的样式，不是 TikZ 库**：写成 ```circuitikz [european]，或 `\begin{circuitikz}[european]`。放进 `\usetikzlibrary{}` 会报 "I did not find the tikz library 'european'"。
+  - **\draw 必须待在环境里**：`\begin{circuitikz}` … `\end{circuitikz}`。漏了会被自动补一层，但补出来的环境不带你想要的选项，所以还是自己写全。
+- 画图只用 `\draw`、`to[...]`、`\node` 这些 TikZ 自带的东西，别引用外部图片或 `\input`。
 - 代码块标好语言（```kotlin、```bash）；表格用标准 Markdown 管道表；标题从 ## 起（# 是页面标题，正文里别用）。"""
 
     // encodeDefaults：响应里的 items/active/messages 即使为空也要输出（前端按固定字段解析）
