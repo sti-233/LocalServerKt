@@ -174,11 +174,13 @@
         .sheetInner { max-width: 860px; margin: 0 auto; }
 
         /* ===== 编辑器：单栏 + 写/预览切换 ===== */
-        /* 编辑器自己滚不了（要滚的是 textarea / 预览），所以这里 overflow:hidden，
-           高度靠 .editorInner 的 flex:1 撑满；写 height:100% 会算进上层 padding，底部会多出一截。 */
-        .drawer .body.editorBody { overflow: hidden; display: flex; flex-direction: column; padding-bottom: 18px; }
-        .editorInner { width: 100%; max-width: 980px; margin: 0 auto; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-        .field.grow { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-bottom: 0; }
+        /* 整块可以上下滚：屏幕矮的时候（笔记本、分屏、手机横屏）标题 + 标签 + 工具条
+           就能把视口占满，正文框只剩一条缝，还没法滚 —— 等于写不了长条目。
+           所以这里恢复 overflow-y:auto，正文框另给一个保底高度：
+           内容短时正文吃掉剩余空间，内容长或屏幕矮时整页滚。 */
+        .drawer .body.editorBody { overflow-y: auto; display: block; padding-bottom: 18px; }
+        .editorInner { width: 100%; max-width: 980px; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; }
+        .field.grow { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; margin-bottom: 0; }
         .edHead { display: flex; align-items: center; margin-bottom: 6px; }
         .edHead > * + * { margin-left: 10px; }
         .edHead label { margin-bottom: 0; }
@@ -201,8 +203,10 @@
         .mdbar .mdbtn:hover { border-color: var(--accent); color: var(--accent); }
         .mdbar .mdsep { width: 1px; height: 16px; background: var(--border); margin: 0 8px 6px 2px; }
 
-        #fBody, #preview { flex: 1; min-height: 0; }
-        #fBody { resize: none; line-height: 1.7; }
+        #fBody, #preview { flex: 1 1 auto; min-height: 0; }
+        /* 保底高度：整页可滚之后不再需要「正文吃满剩余空间」，
+           给一个能看见十来行的下限，屏幕矮时靠外面的滚动条滚到它。 */
+        #fBody { resize: none; line-height: 1.7; min-height: 220px; }
         /* 标题/标签两格固定高度，只有正文那格吃掉剩余空间。
            注意 .editornInner > .field 与 .field.grow 特异性相同，必须用更强的选择器
            把 grow 那格抢回来，否则它也会被压成 flex:0 0 auto、正文只剩一行高。 */
