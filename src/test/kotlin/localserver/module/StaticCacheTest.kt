@@ -36,11 +36,40 @@ class StaticCacheTest {
                     name.endsWith(".js") || name.endsWith(".css") ||
                         name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg") ||
                         name.endsWith(".gif") || name.endsWith(".webp") || name.endsWith(".avif") ||
-                        name.endsWith(".svg") || name.endsWith(".ico") ->
+                        name.endsWith(".svg") || name.endsWith(".ico") ||
+                        name.endsWith(".woff2") || name.endsWith(".woff") ||
+                        name.endsWith(".ttf") || name.endsWith(".dat") ->
                         listOf(CacheControl.MaxAge(7 * 24 * 3600, mustRevalidate = true))
                     else -> listOf(CacheControl.NoCache(null))
                 }
             }
+        }
+    }
+
+    @Test
+    fun `tikzjax engine data is cached instead of revalidated on every load`() = testApplication {
+        application { routing { staticWithCache() } }
+
+        // knowledge.html 的 ```tikz 代码块靠这些文件在浏览器里编译。
+        // core.dump.dat 有 2.7MB、tex_files/ 下有 249 个宏包：全走 no-cache 的话
+        // 每进一次知识页都要白跑两百多个条件请求。
+        for (path in listOf(
+            "/resources/lib/tikzjax/core.dump.dat",
+            "/resources/lib/tikzjax/tex_files/circuitikz.sty.dat",
+            "/resources/lib/tikzjax/fonts/cmr10.woff2"
+        )) {
+            val res = client.get(path)
+            assertEquals(HttpStatusCode.OK, res.status, "expected 200 for $path")
+
+            val cacheControl = res.headers[HttpHeaders.CacheControl].orEmpty()
+            assertTrue(
+                cacheControl.contains("max-age=604800"),
+                "$path should be cached for a week, got: $cacheControl"
+            )
+            assertNotNull(
+                res.headers[HttpHeaders.LastModified],
+                "$path needs Last-Modified so a stale copy can be revalidated"
+            )
         }
     }
 

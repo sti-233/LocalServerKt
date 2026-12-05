@@ -15,6 +15,16 @@
     <!-- 化学式：先装 KaTeX 再装 mhchem，它注册的是 \ce 扩展；缺了不影响其它公式 -->
     <script src="/resources/lib/katex/mhchem.min.js"></script>
     <script src="/resources/lib/katex/auto-render.min.js"></script>
+    <!-- TikZ / circuitikz / forest：```tikz 代码块在浏览器里现编译成 SVG。
+         走 /resources/lib/tikzjax/ 下的本地资源（wasm + TeX 引擎 + 宏包都在里面，约 6.2MB，
+         首次用某个宏包时才去取对应文件）。字体 css 只影响图里的文字排版，跟着一起装。 -->
+    <link rel="stylesheet" href="/resources/lib/tikzjax/fonts.css">
+    <script>
+        // 单张图的编译上限：默认 3 秒太紧，circuitikz/forest 首次要现装宏包，放宽到 60 秒。
+        // assetBaseUrl 一律不设 —— 让它自己从 script.src 推；显式设过一次会让 worker 取不到文件。
+        window.TikzJaxOptions = { renderTimeout: 60000, maxRetries: 0, restartWorkerOnFail: true };
+    </script>
+    <script src="/resources/lib/tikzjax/tikzjax.min.js" defer></script>
     <style>
         /* 色值一律走 theme.css 的变量：这个文件里不写任何 :root，否则夜间模式会更不全 */
         * { box-sizing: border-box; }
@@ -267,13 +277,29 @@
         .prose table { border-collapse: collapse; margin: 0 0 12px; font-size: 13.5px; }
         .prose th, .prose td { border: 1px solid var(--border); padding: 6px 10px; }
 
+        /* ===== TikZ 图 =====
+           浏览器里现编译成 SVG（见文件末尾的 TikZ 那一节）。编译要 2~8 秒，
+           所以先占住位置，别让正文在出图之后整体跳一下。
+           图里的西文是内嵌字体按私用区码位画的，别给 svg text 改 font-family：
+           一改就落不到字形上，整段变成豆腐块；汉字缺字浏览器会自己逐字回退，不用管。 */
+        .tikzBlock { margin: 0 0 12px; min-height: 24px; }
+        .tikzBlock .tikzjax-wrapper { display: block; text-align: center; }
+        /* 图可能比正文宽（一张电路图轻易上千 pt），等比缩到容器宽 */
+        .tikzBlock svg.tikzjax { max-width: 100%; height: auto; }
+        .tikzBlock .tikzjax-loader { width: 34px; height: 34px; }
+        /* 编译失败时插件只放一张破图，加一行原因，否则读者以为是自己网卡了 */
+        .tikzBlock .tikzjax-broken-wrapper::after {
+            content: '图形没能编译出来：检查 TikZ 写法（宏包用代码块语言标记声明）';
+            display: block; margin-top: 6px; font-size: 12px; color: var(--danger);
+        }
+
         .field { margin-bottom: 16px; }
         .field label { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 6px; }
         .field .hint { font-size: 11.5px; color: var(--muted); margin-top: 6px; line-height: 1.5; }
-        /* 正文框高度由编辑器那套 flex 决定（撑满剩余空间），所以这里关掉手动拖拽把手：
-           拖一下就会和 flex 抢高度，把预览/工具条挤出屏幕。 */
+        /* 正文框高度：整页已经可以滚，所以不再让它跟 flex 抢高度，
+           固定一个够写十几行的高度；用户想拉大就拉（resize: vertical 由下面的规则给）。 */
         textarea#fBody {
-            min-height: 140px; resize: none; line-height: 1.65;
+            min-height: 260px; max-height: 70vh; resize: vertical; line-height: 1.65;
             font-family: Consolas, "Courier New", "Microsoft YaHei", monospace; font-size: 13.5px;
         }
         .tagEditor {
@@ -499,6 +525,10 @@
                         <span class="mdsep"></span>
                         <button class="mdbtn" data-md="mitex" title="行内公式">$x$</button>
                         <button class="mdbtn" data-md="matex" title="独立公式（可多行）">$$</button>
+                        <span class="mdsep"></span>
+                        <button class="mdbtn" data-md="tikz" title="TikZ 画图">TikZ</button>
+                        <button class="mdbtn" data-md="circuitikz" title="电路图">电路</button>
+                        <button class="mdbtn" data-md="forest" title="树状图">树</button>
                     </div>
 
                     <textarea id="fBody" placeholder="正文…回车换行，工具栏的按钮会直接把记号插到光标处"></textarea>
@@ -533,7 +563,19 @@
                 <div><code>| 列1 | 列2 |</code><span>表格：第一行表头，第二行写 <code>| --- | --- |</code></span></div>
                 <div><code>$E=mc^2$</code><span>行内公式，跟文字排在同一行</span></div>
                 <div><code>$$…$$</code><span>独立公式，单独占一块居中</span></div>
+                <div><code>```tikz</code><span>画图：三反引号起一行写 tikz，图和代码各占一行，最后再一行三反引号</span></div>
+                <div><code>```circuitikz</code><span>电路图（自动装 circuitikz，默认欧式符号）</span></div>
+                <div><code>```forest</code><span>树状图（自动装 forest），写法如 <code>[根 [子1] [子2]]</code></span></div>
             </div>
+            <p style="font-size:12.5px;color:var(--muted);line-height:1.7">
+                <b>画图（TikZ）</b>：图形是浏览器里现编译的，第一次用某个宏包会等几秒。
+                图里的中文直接写就行，会自动换掉再编译回去，不用管。
+                <br>要额外装宏包或 TikZ 库，写在开头那一行的方括号里：
+                <code>```tikz [positioning,calc]</code>。<b>不要在正文里写 <code>\usepackage</code></b>，会编译失败。
+                <br>编译失败时图的位置会显示一个破了的小图标，看一眼代码里的报错就能改。
+                例子：
+                <code>```circuitikz</code> 里写 <code>\draw (0,0) to[R=电阻] (2,0);</code>
+            </p>
             <p style="font-size:12.5px;color:var(--muted);line-height:1.7;margin-bottom:0">
                 公式是 LaTeX：<code>\frac{a}{b}</code> 分式、<code>x^2</code> 上标、<code>x_i</code> 下标、
                 <code>\sqrt{x}</code> 根号、<code>\sum_{i=1}^{n}</code> 求和、<code>\int_a^b</code> 积分。
@@ -733,7 +775,12 @@
         var blocks = [];
         // 代码块先摘出来，免得里面的 # * $ 被后面的规则改写
         text = text.replace(/```([a-zA-Z0-9_+-]*)\n?([\s\S]*?)```/g, function (m, lang, code) {
-            blocks.push('<pre><code>' + esc(code.replace(/\n$/, '')) + '</code></pre>');
+            var l = String(lang || '').toLowerCase();
+            if (l === 'tikz' || l === 'tikzpicture' || l === 'circuitikz' || l === 'forest') {
+                blocks.push(tikzBlockHtml(l, code));
+            } else {
+                blocks.push('<pre><code>' + esc(code.replace(/\n$/, '')) + '</code></pre>');
+            }
             return '\u0000BLOCK' + (blocks.length - 1) + '\u0000';
         });
         // 独立成行的 $$…$$ / \[…\] 整块摘出来。不摘的话逐行成段会拆成
@@ -862,6 +909,196 @@
             });
         } catch (e) { /* 公式坏了不该让整页罢工 */ }
     }
+
+    // ===== TikZ / circuitikz / forest =====
+    // 这块是「浏览器里现编译 LaTeX 图形」：```tikz 的代码块交给 TikZJax（wasm 里的真 TeX），
+    // 编译出的 SVG 直接塞回正文。服务端一行代码都不用，也不需要在机器上装 TeX。
+    //
+    // 唯一别扭的地方是中文：这套引擎是英文 LaTeX，汉字进去会报
+    // `! Package inputenc Error: Unicode character …` 然后整张图编译失败（而且失败要等十几秒）。
+    // 所以送进引擎之前先把每段汉字换成等宽的占位符（一个汉字 ≈ 两个西文字宽），
+    // 等 SVG 出来再按占位符换回汉字 —— 图里的文字节点是普通 <text>，换掉就能正常显示，
+    // 位置和连线都不受影响。
+
+    // 生成一段占位符：前 3 位编码序号（保证唯一），再补足到「两个字符顶一个汉字」的长度
+    var TK_ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    function tikzToken(index, hanCount) {
+        var v = index, s = '';
+        for (var k = 0; k < 3; k++) { s = TK_ALPHA.charAt(v % 24) + s; v = Math.floor(v / 24); }
+        while (s.length < hanCount * 2) s += 'X';
+        return s;
+    }
+    var TK_SEQ = 0;
+    var TIKZ_MAPS = {};   // 块 id -> { 占位符: 原文 }
+
+    // 编译前把汉字换成占位符；返回 { tex, map }
+    function tikzMaskCJK(src) {
+        var map = {}, n = 0;
+        var tex = String(src).replace(/[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]+/g, function (run) {
+            var tok = tikzToken(TK_SEQ * 97 + n, run.length);
+            n++;
+            map[tok] = run;
+            return tok;
+        });
+        TK_SEQ++;
+        return { tex: tex, map: map };
+    }
+
+    // 把 SVG 里的占位符换回汉字。
+    // 两件事必须一起做对：
+    //  ① dvisvgm 会把一串字拆成好几个 <text>（"Derivative" 就是 Deriv/ativ/e 三段，占位符也常被劈开），
+    //    所以匹配要在一整条拼接串上做，不能逐节点 indexOf；
+    //  ② 没被占位符碰到的字符必须原样留着 —— 它们存的是私用区码位（0xF000+），
+    //    是 dvisvgm 给内嵌字体子集的编号。写回解码后的普通 ASCII 就落不到字形上，
+    //    整段字会变成一排豆腐块。所以「写的还是原来的原始字符」，只有占位符那一段换成汉字。
+    function tikzRestoreText(svg, map) {
+        if (!map) return;
+        var texts = [], dec = [], enc = [];
+        var all = svg.querySelectorAll('text');
+        for (var i = 0; i < all.length; i++) {
+            var raw = all[i].textContent || '';
+            texts.push(all[i]);
+            enc[i] = raw;
+            dec[i] = tikzDecode(raw);
+        }
+        // 拼接成一条。匹配只能在这一条上做，逐节点找不到被劈开的占位符
+        var joined = '';
+        for (var n = 0; n < texts.length; n++) joined += dec[n];
+        // 找出所有占位符的位置（可能跨节点）。先长后短，避免短占位符吃掉长占位符的前缀
+        var hits = [];
+        for (var tok in map) {
+            var from = 0, at;
+            while ((at = joined.indexOf(tok, from)) >= 0) {
+                hits.push({ at: at, len: tok.length, rep: map[tok] });
+                from = at + tok.length;
+            }
+        }
+        if (!hits.length) return;
+        hits.sort(function (a, b) { return a.at - b.at; });
+        // 同一个位置上叠着的（理论上不该有）只留第一个
+        var keep = [];
+        var end = -1;
+        for (var h = 0; h < hits.length; h++) {
+            if (hits[h].at < end) continue;
+            keep.push(hits[h]);
+            end = hits[h].at + hits[h].len;
+        }
+        // 逐节点重建：区间里的字符原样取原始编码，落在占位符里的只在首字符处写一次原文
+        var cursor = 0;
+        for (var t = 0; t < texts.length; t++) {
+            var out = '';
+            for (var k2 = 0; k2 < dec[t].length; k2++) {
+                var abs = cursor + k2;
+                var hit = null;
+                for (var q = 0; q < keep.length; q++) {
+                    if (abs >= keep[q].at && abs < keep[q].at + keep[q].len) { hit = keep[q]; break; }
+                }
+                if (!hit) { out += enc[t].charAt(k2); continue; }
+                if (abs === hit.at) out += hit.rep;
+            }
+            cursor += dec[t].length;
+            if (out !== enc[t]) texts[t].textContent = out;
+        }
+    }
+
+    // dvisvgm 把每个字符塞进私用区（0xF000 + 原字符码），取出来就是原文
+    function tikzDecode(s) {
+        var out = '';
+        for (var i = 0; i < s.length; i++) {
+            var c = s.charCodeAt(i);
+            out += (c >= 0xf000 && c <= 0xf0ff) ? String.fromCharCode(c - 0xf000) : s.charAt(i);
+        }
+        return out;
+    }
+
+    // 代码块 → TikZ 块的 DOM 片段。info 里可以带宏包或库：
+    //   ```tikz                     纯 TikZ
+    //   ```circuitikz               电路图（自动装 circuitikz）
+    //   ```forest                   树（自动装 forest）
+    //   ```tikz [positioning,calc]  额外装 TikZ 库
+    function tikzBlockHtml(info, code) {
+        var id = 'tk' + (++TK_SEQ) + '_' + Math.floor(Math.random() * 1e6);
+        var m = /^([a-z]+)\s*(\[[^\]]*\])?/i.exec(String(info || '').trim());
+        var lang = m ? m[1].toLowerCase() : 'tikz';
+        var libs = m && m[2] ? m[2].slice(1, -1).replace(/\s+/g, '') : '';
+        var pkgs = lang === 'circuitikz' ? 'circuitikz' : lang === 'forest' ? 'forest' : '';
+        var body = String(code || '').replace(/\n$/, '');
+        var masked = tikzMaskCJK(body);
+        TIKZ_MAPS[id] = masked.map;
+        var attrs = ' class="tikz"';
+        if (pkgs) attrs += ' data-tex-packages="' + esc(pkgs) + '"';
+        if (libs) attrs += ' data-tikz-libraries="' + esc(libs) + '"';
+        // 块 id 挂在外层 div 上：里面那个 <pre> 编译完会被插件整个换掉，
+        // 挂在 pre 上的话等出图时就已经读不到了。pre 的 dataset 还会被插件当选项解析，
+        // 多塞一个自定义键不保险。
+        return '<div class="tikzBlock" data-tk="' + id + '"><pre' + attrs + '>' + esc(masked.tex) + '</pre></div>';
+    }
+
+    // 编译完的块把占位符换回汉字。
+    // 时机很难掐：插件插完 SVG 还会再摸一遍（重新序列化做主题归一化），
+    // 那一刻会把我们换上去的汉字冲回占位符。所以不认「插完就换」，
+    // 而是盯着这些块：DOM 安静下来（300ms 没人动）且里面还有占位符，才动手。
+    // 换完自己会触发一次 mutation，但那时已经没有占位符了，循环自然停。
+    var tikzSweepTimer = null, tikzLastTouch = 0, tikzWatchOn = false;
+    function tikzPlaceholderLeft(svg, map) {
+        if (!map) return false;
+        var all = '';
+        var ts = svg.querySelectorAll('text');
+        for (var i = 0; i < ts.length; i++) all += tikzDecode(ts[i].textContent || '');
+        for (var k in map) { if (all.indexOf(k) >= 0) return true; }
+        return false;
+    }
+    function sweepTikz() {
+        var blocks = document.querySelectorAll('.tikzBlock');
+        for (var i = 0; i < blocks.length; i++) {
+            var b = blocks[i];
+            var map = TIKZ_MAPS[b.getAttribute('data-tk')];
+            if (!map) continue;
+            var svg = b.querySelector('svg.tikzjax');
+            if (!svg || !tikzPlaceholderLeft(svg, map)) continue;
+            tikzRestoreText(svg, map);
+            tikzLastTouch = Date.now();
+        }
+        // 老块的映射用完就扔：一张图几十条，留一整天页面会越来越沉
+        for (var id in TIKZ_MAPS) {
+            if (!document.querySelector('.tikzBlock[data-tk="' + id + '"]')) delete TIKZ_MAPS[id];
+        }
+    }
+    function tikzBusy() {
+        var blocks = document.querySelectorAll('.tikzBlock');
+        for (var i = 0; i < blocks.length; i++) {
+            var b = blocks[i];
+            var map = TIKZ_MAPS[b.getAttribute('data-tk')];
+            if (!map) continue;
+            var svg = b.querySelector('svg.tikzjax');
+            if (!svg) return true;                        // 还没编译出来
+            if (tikzPlaceholderLeft(svg, map)) return true; // 还有没换的
+        }
+        return false;
+    }
+    function scheduleTikzSweep() {
+        if (!tikzWatchOn && window.MutationObserver) {
+            tikzWatchOn = true;
+            tikzLastTouch = Date.now();
+            new MutationObserver(function () { tikzLastTouch = Date.now(); })
+                .observe(document.body, { childList: true, subtree: true, characterData: true });
+        }
+        clearTimeout(tikzSweepTimer);
+        var started = Date.now();
+        (function tick() {
+            // DOM 还在动就先等着：这会儿换上去的会被插件随后那次序列化冲掉
+            if (Date.now() - tikzLastTouch < 300) {
+                if (Date.now() - started < 90000) tikzSweepTimer = setTimeout(tick, 150);
+                return;
+            }
+            sweepTikz();
+            // 首次用 circuitikz/forest 要现装宏包，慢的时候十几秒都有，给足 90 秒
+            if (!tikzBusy()) return;
+            if (Date.now() - started > 90000) return;
+            tikzSweepTimer = setTimeout(tick, 300);
+        })();
+    }
+    document.addEventListener('tikzjax-load-finished', function () { sweepTikz(); }, true);
 
     // ===== 布局（只存本机）=====
     function loadLayout() {
@@ -1525,6 +1762,7 @@
 
         $('detailBody').innerHTML = html;
         renderMath($('detailProse'));
+        scheduleTikzSweep();
 
         var t = $('detailBody').querySelectorAll('.tag.clickable');
         for (var i = 0; i < t.length; i++) {
@@ -1556,6 +1794,7 @@
                 box.innerHTML = renderMarkdown(res.body) ||
                     '<div class="empty" style="padding:20px 0">这条还没有正文，点「编辑」写一点</div>';
                 renderMath(box);
+                scheduleTikzSweep();
             });
         }
     }
@@ -1756,6 +1995,8 @@
         var src = $('fBody').value;
         el.innerHTML = renderMarkdown(src) || '<span style="color:var(--muted);font-size:13px">（空）</span>';
         renderMath(el);
+        // 块里可能有 ```tikz：插件自己会编译并塞回 SVG，这里负责把中文换回去
+        scheduleTikzSweep();
     }
 
     function updateCount() {
@@ -1844,6 +2085,10 @@
             case 'link': return wrapSel('[', '](https://)', '链接文字');
             case 'table': return insertBlock('| 列1 | 列2 |\n| --- | --- |\n| 内容 | 内容 |\n');
             case 'src': return insertBlock('```\n代码\n```\n');
+            // 画图：都插一段能直接编译的最小例子，让人从「能出图」开始改，而不是面对空白
+            case 'tikz': return insertBlock('```tikz\n\\begin{tikzpicture}[every node/.style={draw,rounded corners}]\n\\node (a) at (0,0) {起点};\n\\node (b) at (0,-1.5) {终点};\n\\draw[->] (a) -- (b);\n\\end{tikzpicture}\n```\n');
+            case 'circuitikz': return insertBlock('```circuitikz\n\\begin{circuitikz}[european]\n\\draw (0,0) to[R=R1] (2,0) to[C=C1] (4,0);\n\\end{circuitikz}\n```\n');
+            case 'forest': return insertBlock('```forest\n\\begin{forest}\n[根 [子节点 A] [子节点 B]]\n\\end{forest}\n```\n');
             // 公式：不再插现成的 $x$ 占位符，直接开公式编辑器（符号面板 + 实时预览）
             case 'mitex': openTexEditor('', false); return;
             case 'matex': openTexEditor('', true); return;

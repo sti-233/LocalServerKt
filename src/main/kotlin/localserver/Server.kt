@@ -129,7 +129,15 @@ fun main() {
                         name.endsWith(".js") || name.endsWith(".css") ||
                             name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg") ||
                             name.endsWith(".gif") || name.endsWith(".webp") || name.endsWith(".avif") ||
-                            name.endsWith(".svg") || name.endsWith(".ico") ->
+                            name.endsWith(".svg") || name.endsWith(".ico") ||
+                            // TikZJax 的引擎数据与字体（knowledge.html 的画图功能）：
+                            // core.dump 2.7MB、tex.wasm 121KB、249 个宏包、152 个 woff2 字体。
+                            // 它们跟 JS/CSS 一样是随包发布的死内容，走 no-cache 的话每次进页面
+                            // 都要白跑两百多个条件请求；给 7 天 + 过期回验即可。
+                            // 后缀是 .dat 而不是 .bin/.gz：本机某些下载管理器/杀软会按扩展名
+                            // 把 .bin/.gz 的响应改成 204 空响应，浏览器那边就再也取不到文件。
+                            name.endsWith(".woff2") || name.endsWith(".woff") ||
+                            name.endsWith(".ttf") || name.endsWith(".dat") ->
                             listOf(CacheControl.MaxAge(7 * 24 * 3600, mustRevalidate = true))
                         else -> listOf(CacheControl.NoCache(null))
                     }
