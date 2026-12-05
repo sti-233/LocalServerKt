@@ -22,7 +22,17 @@
     <script>
         // 单张图的编译上限：默认 3 秒太紧，circuitikz/forest 首次要现装宏包，放宽到 60 秒。
         // assetBaseUrl 一律不设 —— 让它自己从 script.src 推；显式设过一次会让 worker 取不到文件。
-        window.TikzJaxOptions = { renderTimeout: 60000, maxRetries: 0, restartWorkerOnFail: true };
+        //
+        // addToPreamble 里塞 amsmath：TikZJax 的裸 TeX 环境没加载它，于是
+        // `$R_{\text{滑}}$` 报 `Undefined control sequence \text`、`$\dfrac{}{}$` 同样报错，
+        // 整个代码块变成破图。这两个宏在数学写作里太常用，与其让每个作者绕开，
+        // 不如在这里统一引进来（amsmath/amssymb 都在 tex_files 里，不会多下载什么）。
+        window.TikzJaxOptions = {
+            renderTimeout: 60000,
+            maxRetries: 0,
+            restartWorkerOnFail: true,
+            tex: { addToPreamble: '\\usepackage{amsmath,amssymb}\n' }
+        };
     </script>
     <script src="/resources/lib/tikzjax/tikzjax.min.js" defer></script>
     <style>
