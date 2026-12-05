@@ -115,8 +115,8 @@ object Ai {
     - **电表 = 光圆环 + 圆环里的 A/V**，见下一条。
   - **european / american 是 circuitikz 的样式**，写成 `\begin{circuitikz}[european]`；放进 `\usetikzlibrary{}` 会报 "I did not find the tikz library"。`\draw` 必须待在环境里，漏了虽会被自动补一层，但补出来的环境不带你写的选项。
   - **滑动变阻器用 `potentiometer`，不要用 `vR`**。`vR` 画的是"矩形 + 一根斜插的箭头"，那是教材里的**可变电阻箱/变值电阻**，不是滑动变阻器；`potentiometer` 画的是矩形上方一个可上下滑动的触点箭头，才是国内教材的滑动变阻器符号。
-  - **`to[potentiometer]` 只接了两个固定端，滑片没接进电路** —— 这是最容易犯、而且看图看不出来的错。`to[...]` 只负责把元件的**两个端点**串进路径，而滑动变阻器是**三端元件**：左固定端、右固定端、滑片。写成 `A to[potentiometer] B`，等于把一个固定电阻塞进电路，滑片箭头只是符号的一部分，电气上是悬空的，调它一点用都没有。
-    **两种接法要用两种写法**（选自 [circuitikz 单端电位器讨论](https://ask.latexstudio.net/ask/question/17966.html)）：
+  - **`to[potentiometer]` 只接了两个固定端，滑片没接进电路** —— 这是最容易犯、而且看图看不出来的错。`to[...]` 只负责把元件的**两个端点**串进路径，而滑动变阻器是**三端元件**：左固定端、右固定端、滑片。滑动变阻器只能从上方滑片和左右固定端连接，不要从上方直接穿下去。处理滑动变阻器的连接时要确保电路图的美观，整体边数、拐点尽量少。写成 `A to[potentiometer] B`，等于把一个固定电阻塞进电路，滑片箭头只是符号的一部分，电气上是悬空的，调它一点用都没有。
+    **两种接法要用两种写法**：
     - **限流式用 `genericpotentiometershape`**。`to[potentiometer] / to[pR]` 自带的左右两根引线在这里是多余的（外侧会多出两小截线头），而限流式只用「一端 + 滑片」，正好用形状节点只要本体：
       ```
       \node[genericpotentiometershape, label=below:${'$'}R_0${'$'}] (R0) at (5,3) {};
