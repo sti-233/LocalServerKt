@@ -590,7 +590,8 @@
                 元件沿同一条边横着排、间距 2 个单位；电压表用两条 <code>to[short]</code> 引线接在被测元件的正上方，
                 别拐三道弯。标签一律写 <code>l=$...$</code>（元件上方），<code>l_=</code> 会压到导线上。
                 标准写法（内接法，外接法把电压表左边那条引线的起点从 <code>(0,2)</code> 改成 <code>(2,2)</code>）：
-                <pre style="margin:6px 0 0;padding:8px 10px;background:var(--card2);border-radius:6px;overflow-x:auto;font-size:11.5px">\begin{circuitikz}[european]
+            </p>
+            <pre style="margin:0 0 12px;padding:8px 10px;background:var(--card2);border-radius:6px;overflow-x:auto;font-size:11.5px;line-height:1.6">\begin{circuitikz}[european]
 \draw (0,0) to[battery1, l=$E$] (0,2)
       to[ammeter, l=$A$] (2,2)
       to[R, l=$R_x$] (4,2)
@@ -600,8 +601,7 @@
       to[voltmeter, l=$V$] (4,3)
       to[short] (4,2);
 \end{circuitikz}</pre>
-            </p>
-            <p style="font-size:12.5px;color:var(--muted);line-height:1.7;margin-bottom:0">
+            <p style="font-size:12.5px;color:var(--muted);line-height:1.7">
                 公式是 LaTeX：<code>\frac{a}{b}</code> 分式、<code>x^2</code> 上标、<code>x_i</code> 下标、
                 <code>\sqrt{x}</code> 根号、<code>\sum_{i=1}^{n}</code> 求和、<code>\int_a^b</code> 积分。
                 <br><b>不用背</b>：正文工具条的 <code>$x$</code> / <code>$$</code> 会打开公式编辑器，
