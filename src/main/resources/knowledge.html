@@ -267,6 +267,12 @@
         }
         .syn span { color: var(--muted); }
         .syn span code { background: none; color: var(--muted); padding: 0; min-width: 0; margin: 0; }
+        /* 速查表里夹的代码小样：整行给出来，别挤成 inline */
+        pre.syn {
+            margin: 6px 0 8px; padding: 8px 10px; border-radius: 6px;
+            background: var(--fill); color: var(--text);
+            font-size: 12px; line-height: 1.55; overflow-x: auto;
+        }
 
         button.btn {
             font-family: inherit; font-size: 13px; padding: 8px 14px; border-radius: 8px;
@@ -630,6 +636,17 @@
                 <b>单字母别名只有 R、C、L、V、I、D</b>，电流表没有 <code>A</code>、开关没有 <code>s</code>。
                 <br><b>滑动变阻器用 <code>potentiometer</code>，别用 <code>vR</code></b>：<code>vR</code> 是"矩形 + 一根斜插箭头"，
                 那是可变电阻箱；<code>potentiometer</code> 才是矩形上方带滑动触点的教材式符号。
+                <br><b>它是三端元件，<code>to[potentiometer]</code> 只接了两个固定端</b>：写成
+                <code>(1,3) to[potentiometer] (6,3)</code>，滑片箭头就只是符号的一部分，电气上悬空，
+                调节不起作用 —— 等于串了个固定电阻。要给元件起名，再从 <code>.wiper</code> 单独引线：
+                <pre class="syn">\draw (1,3) to[potentiometer, l=$R_0$, name=R0] (6,3);
+\draw (R0.wiper) -- (R0.wiper |- 0,5);</pre>
+                <code>(名字.wiper)</code> 是滑片，<code>(名字.left)</code> / <code>(名字.right)</code> 是两个固定端；
+                <code>(A |- B)</code> 表示 x 取 A、y 取 B，先把引线竖直拉出去再拐弯。
+                <br><b>限流式</b>：左固定端进、<code>.wiper</code> 出，<b>右固定端悬空</b>（引线画一半就停，让人看得出没接）；
+                变阻器串在干路上。
+                <br><b>分压式</b>：两个固定端跨在电源两端（整段就是一个分压器），负载接在 <code>.wiper</code> 与其中一端之间；
+                变阻器与电源自成一个回路，负载是挂在滑片上的第二条支路，<b>不在干路上</b>。
                 <br>正文里只写 <code>\draw</code>/<code>\node</code> 而忘了包 <code>\begin{tikzpicture}</code> 也没关系，
                 会自动补上环境，但补出来的环境不带你想要的选项，所以还是自己写全。
                 <br>编译失败时图的位置会显示一个破了的小图标，看一眼代码里的报错就能改。
