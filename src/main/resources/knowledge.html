@@ -323,8 +323,14 @@
         }
         .prose a { color: var(--link); }
         .prose hr { border: none; border-top: 1px solid var(--border); margin: 16px 0; }
-        .prose table { border-collapse: collapse; margin: 0 0 12px; font-size: 13.5px; }
+        .prose table { border-collapse: collapse; margin: 0 0 12px; font-size: 13.5px;
+            /* 表格里可能放图（电路图常用「接法 | 电路」这种对照表），图是固定像素宽的 SVG，
+               窄屏下会把表格连同页面一起撑出横向滚动条。让表格自己滚，页面不动。 */
+            display: block; max-width: 100%; overflow-x: auto; }
         .prose th, .prose td { border: 1px solid var(--border); padding: 6px 10px; }
+        /* 格子里的图不再留段落下边距：单元格本身有 padding，再留 12px 会显得图浮在半空。 */
+        .prose td .tikzBlock { margin: 0; }
+        .prose td .tikzBlock .tikzjax-wrapper svg { max-width: 100%; height: auto; }
 
         /* ===== TikZ 图 =====
            浏览器里现编译成 SVG（见文件末尾的 TikZ 那一节）。编译要 2~8 秒，
@@ -610,6 +616,7 @@
                 <div><code>&gt; 引用</code><span>大于号加空格</span></div>
                 <div><code>[文字](https://…)</code><span>只有 http/https 链接会变成可点的</span></div>
                 <div><code>| 列1 | 列2 |</code><span>表格：第一行表头，第二行写 <code>| --- | --- |</code></span></div>
+                <div><code>| 接法 | 电路 |</code><span>单元格里可以放图：整段三反引号写在格子里，图就画在格子里</span></div>
                 <div><code>$E=mc^2$</code><span>行内公式，跟文字排在同一行</span></div>
                 <div><code>$$…$$</code><span>独立公式，单独占一块居中</span></div>
                 <div><code>```tikz</code><span>画图：三反引号起一行写 tikz，图和代码各占一行，最后再一行三反引号</span></div>
