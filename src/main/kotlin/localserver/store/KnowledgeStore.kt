@@ -60,6 +60,27 @@ object KnowledgeStore {
     /** id 形状：`k123` / `e45`。所有从外部进来的 id 都先过这个，别让它变成奇怪的键 */
     private val ID_REGEX = Regex("^[ke]\\d{1,12}$")
 
+    // ===== 作者名 =====
+
+    /**
+     * AI 写入时在作者名后面加的标记。
+     *
+     * 不另开一个 `author` 之外的字段（`byAi: Boolean`）：那要给存档加字段、给前端加显示分支、
+     * 给每条已有数据补默认值。名字本身就是给人看的，把它写成 `张三（AI）`，
+     * 页面上的「创建 / 最后修改」、回收站、搜索结果全都不用改一行。
+     *
+     * 代价是**按名字判归属的地方要同时认这两种写法**（[authorMatches]），
+     * 否则 AI 帮你写的条目你自己恢复不了。
+     */
+    const val AI_AUTHOR_SUFFIX = "（AI）"
+
+    /** AI 代写的署名：`张三` → `张三（AI）` */
+    fun aiAuthor(actor: String): String = actor + AI_AUTHOR_SUFFIX
+
+    /** [author] 这条署名算不算 [actor] 的。人和 AI 代写的都算 */
+    fun authorMatches(author: String, actor: String): Boolean =
+        author == actor || author == aiAuthor(actor)
+
     // ===== 结果类型 =====
 
     /** 一次操作的结果。业务失败走 [Err]（带机器可读的 [Err.code]），调用方据此回状态码 */
@@ -273,7 +294,9 @@ object KnowledgeStore {
     @Synchronized
     fun trash(actor: String, isControl: Boolean): List<KnowledgeNode> =
         graph().nodes.values
-            .filter { !it.isAlive && (isControl || it.author == actor) }
+            // 用 authorMatches 而不是 ==：AI 代你写的那条署名是「你（AI）」，
+            // 按等号判的话它一进回收站你就再也看不见、也恢复不了自己的东西
+            .filter { !it.isAlive && (isControl || authorMatches(it.author, actor)) }
             .sortedByDescending { it.deleted?.at ?: 0L }
 
     @Synchronized
@@ -460,6 +483,36 @@ object KnowledgeStore {
     }
 
     /**
+     * 局部更新。传 `null` 的字段保持原样，只改真正传了的那些。
+     *
+     * 给 AI 用：模型改一条知识点时通常只想动一句正文或加一个标签，
+     * 要求它把两万字正文原样重发一遍，只要漏一段就等于删掉了那一段。
+     * 网页编辑器仍然走 [update] 的全量覆盖（人在眼前看着，改了什么心里有数）。
+     *
+     * `version` 仍传现在的版本号（乐观锁照旧生效）：AI 也要先读后写，不能盲目覆盖。
+     */
+    @Synchronized
+    fun patch(
+        id: String?,
+        actor: String,
+        version: Long,
+        title: String? = null,
+        body: String? = null,
+        tags: List<String>? = null
+    ): Op<KnowledgeNode> {
+        if (!isAliveId(id)) return Op.Err("bad_request", "缺少有效的知识点 id")
+        val node = graph().nodes[id!!] ?: return Op.Err("not_found", "知识点不存在")
+        return update(
+            id = id,
+            actor = actor,
+            version = version,
+            title = title ?: node.title,
+            body = body ?: node.body,
+            tags = tags ?: node.tags
+        )
+    }
+
+    /**
      * 软删除（进回收站）。
      *
      * 任何登录用户都能删：需求是"所有人都能编辑"，加一条"只有作者能删"会让别人
@@ -499,7 +552,7 @@ object KnowledgeStore {
         val g = graph()
         val node = g.nodes[id!!] ?: return Op.Err("not_found", "知识点不存在")
         if (node.isAlive) return Op.Err("bad_request", "这条没有被删除")
-        if (!isControl && node.author != actor) {
+        if (!isControl && !authorMatches(node.author, actor)) {
             return Op.Err("forbidden", "只有作者或管理员能恢复")
         }
         val age = System.currentTimeMillis() - (node.deleted?.at ?: 0L)

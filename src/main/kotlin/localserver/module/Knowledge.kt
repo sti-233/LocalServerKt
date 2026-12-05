@@ -556,6 +556,15 @@ object Knowledge {
         }
     }
 
+    /**
+     * 给别的模块（目前是 AI 的工具调用）用：它绕过 HTTP 直接改存储，
+     * 但**必须**补这一下广播，否则开着知识页的人会一直看着旧内容 ——
+     * WS 只推信号、客户端按 rev 拉增量，没有这条信号就没人知道自己落后了。
+     */
+    internal fun notifyChanged(kind: String, ids: List<String>, by: String, rev: Long) {
+        broadcast(kind, ids, by, rev)
+    }
+
     /** 测试与将来的 SW 用：当前 WS 连接数 */
     internal fun clientCount(): Int = clients.size
 
