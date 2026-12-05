@@ -632,19 +632,28 @@
                 电阻 <code>R</code>、电容 <code>C</code>、电感 <code>L</code>、电压表 <code>voltmeter</code>、
                 电流表 <code>ammeter</code>、电池 <code>battery1</code>、灯泡 <code>lamp</code>、导线 <code>short</code>、
                 二极管 <code>empty diode</code>、开关 <code>normal open switch</code> / <code>normal closed switch</code>、
-                <b>滑动变阻器 <code>potentiometer</code></b>。
+                <b>滑动变阻器 <code>potentiometer</code></b>（限流式也可用形状节点 <code>genericpotentiometershape</code>）。
                 <b>单字母别名只有 R、C、L、V、I、D</b>，电流表没有 <code>A</code>、开关没有 <code>s</code>。
                 <br><b>滑动变阻器用 <code>potentiometer</code>，别用 <code>vR</code></b>：<code>vR</code> 是"矩形 + 一根斜插箭头"，
                 那是可变电阻箱；<code>potentiometer</code> 才是矩形上方带滑动触点的教材式符号。
                 <br><b>它是三端元件，<code>to[potentiometer]</code> 只接了两个固定端</b>：写成
                 <code>(1,3) to[potentiometer] (6,3)</code>，滑片箭头就只是符号的一部分，电气上悬空，
-                调节不起作用 —— 等于串了个固定电阻。要给元件起名，再从 <code>.wiper</code> 单独引线：
-                <pre class="syn">\draw (1,3) to[potentiometer, l=$R_0$, name=R0] (6,3);
-\draw (R0.wiper) -- (R0.wiper |- 0,5);</pre>
-                <code>(名字.wiper)</code> 是滑片，<code>(名字.left)</code> / <code>(名字.right)</code> 是两个固定端；
-                <code>(A |- B)</code> 表示 x 取 A、y 取 B，先把引线竖直拉出去再拐弯。
-                <br><b>限流式</b>：左固定端进、<code>.wiper</code> 出，<b>右固定端悬空</b>（引线画一半就停，让人看得出没接）；
-                变阻器串在干路上。
+                调节不起作用 —— 等于串了个固定电阻。两种接法要用两种写法：
+                <br><b>限流式用 <code>genericpotentiometershape</code></b>：<code>to[pR]</code> 自带的左右引线
+                在这里是多余的（外面会多两小截线头），形状节点只要本体，正好对应「只要一端 + 滑片」。
+                <pre class="syn">\node[genericpotentiometershape, label=below:$R_0$] (R0) at (5,3) {};
+\draw (3,3) -- (R0.west);                 % 左固定端接线，右端不出线
+\draw (R0.wiper) -- (R0.wiper |- 0,5.4);  % 滑片垂直向上引出</pre>
+                它没有 <code>.left/.right</code>，用 <code>.west</code> / <code>.east</code> / <code>.wiper</code>。
+                <br><b>分压式用 <code>to[potentiometer, name=...]</code></b>，整段跨在两条竖线之间，负载从 <code>.wiper</code> 引出。
+                <br><b>滑片引线要垂直落在滑片上</b>，别用 <code>-|</code>（先水平后竖直）：那样线从滑片侧面绕进来，
+                看着接在变阻器边框上，像多了个连接点。让负载支路的引出 x 与 <code>.wiper</code> 的 x 相同，
+                直接 <code>\draw (3.5,5) -- (3.5,3);</code> 这样竖直落下。
+                <br><b>分压式的标准布局</b>：电源与开关在底边 → 右端上行接变阻器右端；左竖线从电池经电流表上到顶部；
+                变阻器整段横跨左右两条竖线；负载与电压表并联后，右端垂直下落到滑片。只在 T 型分叉处画
+                <code>\node[circ]{};</code>。
+                <br><b>限流式</b>：左固定端进、<code>.wiper</code> 出，右固定端不用接；变阻器串在干路上，
+                所以电流调不到零。
                 <br><b>分压式</b>：两个固定端跨在电源两端（整段就是一个分压器），负载接在 <code>.wiper</code> 与其中一端之间；
                 变阻器与电源自成一个回路，负载是挂在滑片上的第二条支路，<b>不在干路上</b>。
                 <br>正文里只写 <code>\draw</code>/<code>\node</code> 而忘了包 <code>\begin{tikzpicture}</code> 也没关系，
