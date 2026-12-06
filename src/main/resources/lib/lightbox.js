@@ -97,6 +97,8 @@
         var el = document.createElement('div');
         el.id = 'imgLightbox';
         el.innerHTML = '<img alt="全屏查看">' +
+            // DOM 内容（TikZ 图这类带 <text> 的 SVG）：不能用 <img> 打开 —— 见 openNode 的说明
+            '<div class="lb-dom"></div>' +
             '<button id="lbClose" title="关闭 (Esc)">✕</button>' +
             '<button id="lbEdit" title="裁剪图片">✎</button>' +
             '<button id="lbSave" title="保存到相册（需审核）">💾</button>' +
@@ -121,23 +123,42 @@
         document.body.appendChild(el);
 
         var bigImg = el.querySelector('img');
+        var domBox = el.querySelector('.lb-dom');
         var pointers = new Map(); // 当前按住的指针（双指捏合用）
-        var lb = null;            // 打开状态：{scale,x,y,pinchDist,pinchMid,panning,panStart,panX0,panY0}
+        var lb = null;            // 打开状态：{kind,scale,x,y,pinchDist,pinchMid,panning,panStart,panX0,panY0}
+
+        // 当前显示的东西：'img' 是普通图片，'dom' 是直接克隆进来的 DOM 节点（TikZ 图）
+        function stage() { return lb && lb.kind === 'dom' ? domBox : bigImg; }
 
         function applyTransform() {
             if (!lb) return;
-            bigImg.style.transform = 'translate(' + lb.x + 'px, ' + lb.y + 'px) scale(' + lb.scale + ')';
+            var t = 'translate(' + lb.x + 'px, ' + lb.y + 'px) scale(' + lb.scale + ')';
+            bigImg.style.transform = t;
+            domBox.style.transform = t;
         }
 
         function paintScale() {
             document.getElementById('lbScale').textContent = Math.round(lb.scale * 100) + '%';
         }
 
-        function open(src) {
-            // 上一张图若还停在裁剪模式，先退出来再换图
-            exitCrop();
+        // 清掉上一次打开留下的内容（图片地址、克隆进来的节点、变换）
+        function clearStage() {
+            bigImg.src = '';
+            bigImg.style.transform = '';
+            while (domBox.firstChild) domBox.removeChild(domBox.firstChild);
+            domBox.style.transform = '';
+            el.classList.remove('dom');
+        }
+
+        // 有没有东西在看：图片看 bigImg.src，DOM 模式看 domBox 里有没有子节点
+        function hasStage() {
+            return !!lb && (lb.kind === 'dom' ? !!domBox.firstChild : !!bigImg.src);
+        }
+
+        // 两种模式共用的初始状态
+        function resetView(kind) {
             lb = {
-                scale: 1, x: 0, y: 0,
+                kind: kind, scale: 1, x: 0, y: 0,
                 pinchDist: 0, pinchMid: null,
                 panning: false, panStart: null, panX0: 0, panY0: 0
             };
@@ -145,11 +166,47 @@
             // 关键：先清掉上一张图残留的 transform，否则重新打开会沿用旧的缩放/偏移。
             // （旧的两份实现都漏了这一步：放大到 3 倍 → 关闭 → 再打开别的图，会保持放大态直到手动再缩放一次）
             bigImg.style.transform = '';
+            domBox.style.transform = '';
+            // 保存与裁剪都要先拿到图片字节；DOM 模式（TikZ 图）给不出字节，两个按钮都没有意义。
+            // 两个按钮的默认显隐由调用方的 save/edit 决定，这里只做「DOM 模式下额外藏起来」。
+            var imgMode = kind === 'img';
+            saveBtn.style.display = imgMode ? (showSave ? '' : 'none') : 'none';
+            editBtn.style.display = imgMode ? (showEdit ? '' : 'none') : 'none';
+            paintScale();
+            resetSaveState();
+        }
+
+        function open(src) {
+            // 上一张图若还停在裁剪模式，先退出来再换图
+            exitCrop();
+            clearStage();
+            resetView('img');
             bigImg.src = src;
             el.classList.add('show');
-            paintScale();
-            // 重置保存按钮：上一张图的「已保存 / 保存失败」不该留在新图上
-            resetSaveState();
+        }
+
+        /**
+         * 直接用任意 DOM 节点打开（TikZ 图专用）。
+         *
+         * 为什么不能先转成图片再用 open()：TikZ 生成的 SVG 里，文字是 <text> + 私用区码位
+         * （0xF000+ASCII），字形来自 fonts.css 里的 @font-face。把 SVG 塞进 <img> 等于换一个
+         * 文档，拿不到页面的 @font-face，图和字母全变豆腐块（实测过）。
+         * 所以这里克隆节点、挂在遮罩里，靠 CSS transform 缩放 —— 用的是页面自己的字体。
+         *
+         * 只认 DOM：不再支持保存到相册与裁剪（两者都要先有图片字节），这两个按钮在 DOM 模式下隐藏。
+         */
+        function openNode(node) {
+            if (!node) return;
+            exitCrop();
+            clearStage();
+            resetView('dom');
+            var copy = node.cloneNode(true);
+            // 尺寸交给 CSS（lightbox.css 里的 #imgLightbox .lb-dom > svg）；
+            // 不用内联 max-width，否则会盖掉容器实际可用的宽度
+            copy.style.transform = '';
+            domBox.appendChild(copy);
+            el.classList.add('dom');
+            el.classList.add('show');
         }
 
         function close() {
@@ -158,9 +215,8 @@
             el.classList.remove('show');
             lb = null;
             pointers.clear();
-            // 清 src 与 transform：避免大图（尤其 base64）驻留内存，也避免下次打开带着旧变换
-            bigImg.src = '';
-            bigImg.style.transform = '';
+            // 清内容与 transform：避免大图（尤其 base64）驻留内存，也避免下次打开带着旧变换
+            clearStage();
         }
 
         // 以 (cx, cy) 为缩放中心点，该点在视口中的位置保持不变
@@ -184,7 +240,7 @@
         // 把平移限制在合理范围，防止图片被拖出视野
         function clampPan() {
             if (!lb) return;
-            var rect = bigImg.getBoundingClientRect(); // 已包含当前缩放
+            var rect = stage().getBoundingClientRect(); // 已包含当前缩放
             var ox = Math.max(0, (rect.width - window.innerWidth) / 2);
             var oy = Math.max(0, (rect.height - window.innerHeight) / 2);
             lb.x = Math.min(ox, Math.max(-ox, lb.x));
@@ -193,14 +249,14 @@
 
         // 滚轮缩放（以光标位置为中心）；裁剪模式下不拦截，允许滚动页面看完整图
         el.addEventListener('wheel', function (e) {
-            if (crop.on || !lb || !bigImg.src) return;
+            if (crop.on || !lb || !hasStage()) return;
             e.preventDefault(); // 需 passive:false 才生效，否则会同时滚动页面
             zoom(lb.scale * (e.deltaY < 0 ? WHEEL_RATE : 1 / WHEEL_RATE), e.clientX, e.clientY);
         }, { passive: false });
 
-        // 双击大图：放大 / 已放大则还原（裁剪模式下双击无意义，交给裁剪层）
-        bigImg.addEventListener('dblclick', function (e) {
-            if (crop.on || !lb) return;
+        // 双击：放大 / 已放大则还原（裁剪模式下双击无意义，交给裁剪层）
+        function onDblclick(e) {
+            if (crop.on || !lb || !hasStage()) return;
             e.preventDefault();
             if (lb.scale > MIN_SCALE) {
                 lb.scale = MIN_SCALE; lb.x = 0; lb.y = 0;
@@ -209,14 +265,17 @@
             } else {
                 zoom(DBL_RATE, e.clientX, e.clientY);
             }
-        });
+        }
+        // 图片与 DOM 两种模式各挂一份：监听挂在各自的元素上，双击谁都该生效
+        bigImg.addEventListener('dblclick', onDblclick);
+        domBox.addEventListener('dblclick', onDblclick);
 
         // 光栅手势：单指/鼠标拖拽平移，双指捏合缩放（Pointer Events 兼容触屏与鼠标）
         el.addEventListener('pointerdown', function (e) {
             // 裁剪模式下遮罩上的事件全部由裁剪层处理（图片是独立元素）
             if (crop.on) return;
             // 控制条/关闭/编辑/保存按钮上不开始手势，保留其点击行为
-            if (!lb || !bigImg.src || e.target.closest('.lb-controls') ||
+            if (!lb || !hasStage() || e.target.closest('.lb-controls') ||
                 e.target.closest('#lbClose') || e.target.closest('#lbEdit') ||
                 e.target.closest('#lbSave')) return;
             el.setPointerCapture(e.pointerId);
@@ -623,8 +682,11 @@
         instance = {
             el: el,
             open: open,
+            openNode: openNode,
             close: close,
-            applyPrefs: applyPrefs
+            applyPrefs: applyPrefs,
+            // 遮罩当前是否开着（DOM 模式没有 bigImg.src 可判，调用方别自己猜）
+            isOpen: function () { return !!lb; }
         };
         applyPrefs();
         // save / edit 由调用方按页面决定（聊天页两个都关掉）
@@ -639,7 +701,13 @@
         mount: mount,
         /** 用任意图片地址打开查看器（视频截帧等场景用，不必是页面里的 <img>） */
         open: function (src) { if (instance) instance.open(src); },
+        /**
+         * 用任意 DOM 节点打开查看器（TikZ 图这类带 <text> 的 SVG 必须走这里，
+         * 转成 <img> 会丢 @font-face、字全变豆腐块）。
+         */
+        openNode: function (node) { if (instance) instance.openNode(node); },
         close: function () { if (instance) instance.close(); },
+        isOpen: function () { return !!(instance && instance.isOpen()); },
         prefs: {
             get: function () { return { buttons: !!prefs.buttons, scale: !!prefs.scale }; },
             /** 合并写入（只认 buttons / scale）并立即生效 */

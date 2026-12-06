@@ -35,6 +35,36 @@
     -webkit-user-drag: none;
 }
 
+/* ===== DOM 模式（TikZ 图）：直接克隆节点进来，不用 <img> =====
+   原因见 lightbox.js 里 openNode 的说明：SVG 里的字靠页面 @font-face，
+   塞进 <img> 会拿不到字体、全变豆腐块。这里给白底 —— TikZ 图的线是
+   currentColor（深色），遮罩本来是全黑，不留白底就看不出线。
+   .dom 时把 <img> 藏掉，反之亦然，两者不会同时出现。 */
+#imgLightbox .lb-dom {
+    display: none;
+    max-width: 90vw;
+    max-height: 90vh;
+    padding: 12px;
+    background: #fff;
+    border-radius: 8px;
+    box-shadow: 0 8px 40px rgba(0, 0, 0, .5);
+    color: #222;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-drag: none;
+}
+
+#imgLightbox.dom .lb-dom { display: block; }
+#imgLightbox.dom > img { display: none; }
+
+/* 克隆进来的图不要撑破容器；max-height 交给外层 .lb-dom 管，
+   这里只约束宽度，避免窄图被拉成满宽 */
+#imgLightbox .lb-dom > svg {
+    display: block;
+    max-width: 100%;
+    height: auto;
+}
+
 /* 右上角关闭/编辑/保存按钮与缩放按钮的公共底座 */
 #imgLightbox #lbClose,
 #imgLightbox #lbEdit,

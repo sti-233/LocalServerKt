@@ -64,6 +64,9 @@
         };
     </script>
     <script src="/resources/lib/tikzjax/tikzjax.min.js" defer></script>
+    <!-- 图片放大器（全站共用）：这里只用来放大 TikZ 图，见 openTikz 的说明 -->
+    <link rel="stylesheet" href="/resources/lib/lightbox.css">
+    <script src="/resources/lib/lightbox.js"></script>
     <style>
         /* 色值一律走 theme.css 的变量：这个文件里不写任何 :root，否则夜间模式会更不全 */
         * { box-sizing: border-box; }
@@ -339,8 +342,10 @@
            一改就落不到字形上，整段变成豆腐块；汉字缺字浏览器会自己逐字回退，不用管。 */
         .tikzBlock { margin: 0 0 12px; min-height: 24px; }
         .tikzBlock .tikzjax-wrapper { display: block; text-align: center; }
-        /* 图可能比正文宽（一张电路图轻易上千 pt），等比缩到容器宽 */
-        .tikzBlock svg.tikzjax { max-width: 100%; height: auto; }
+        /* 图可能比正文宽（一张电路图轻易上千 pt），等比缩到容器宽。
+           cursor / hover 是为了点图放大（Lightbox.openNode），见下方 openTikz。 */
+        .tikzBlock svg.tikzjax { max-width: 100%; height: auto; cursor: zoom-in; }
+        .tikzBlock svg.tikzjax:hover { opacity: .88; }
         .tikzBlock .tikzjax-loader { width: 34px; height: 34px; }
         /* 编译失败时插件只放一张破图，加一行原因，否则读者以为是自己网卡了 */
         .tikzBlock .tikzjax-broken-wrapper::after {
@@ -1217,6 +1222,30 @@
     // axis 环境只有 pgfplots 里有。只判 \begin{axis} 不够——有人把 `\begin{axis}`
     // 写成 `\begin {axis}` 或者用 \addplot 却没写 axis，两种都要认。
     var TIKZ_PGFPLOTS_RE = /\\begin\s*\{axis\}|\\(addplot|pgfplotsset|axis)\b/;
+    // 点图放大：TikZ 的图是页面里的 SVG（不是图片），不能转成 <img> 交出去 ——
+    // SVG 里的字是 <text> + 私用区码位，字形来自 fonts.css 的 @font-face，
+    // 塞进 <img> 等于换个文档，拿不到字体，图和字母全变豆腐块（实测过）。
+    // 所以走 Lightbox.openNode()：把 svg 节点本身克隆进遮罩，再靠 transform 缩放。
+    function openTikz(svg) {
+        if (!svg || !window.Lightbox) return;
+        Lightbox.openNode(svg);
+    }
+    // 挂载放大器。save / edit 传 false：DOM 模式本来也给不出图片字节，
+    // 而且这个页面没有任何 <img> 需要保存到相册。
+    if (window.Lightbox) Lightbox.mount({ save: false, edit: false });
+    // 连线点击：委托到 document，图是异步渲染出来的，逐个挂监听会漏。
+    // 编译失败时块里没有 svg，点它不做任何事（破图旁边已有报错提示）。
+    document.addEventListener('click', function (e) {
+        var t = e.target;
+        if (!t || !t.closest) return;
+        if (t.closest('#imgLightbox')) return;          // 放大器里的图别再触发一次
+        var svg = t.closest('.tikzBlock svg.tikzjax');
+        if (!svg) return;
+        e.preventDefault();
+        e.stopPropagation();
+        openTikz(svg);
+    }, true);
+
     function tikzBlockHtml(info, code) {
         var id = 'tk' + (++TK_SEQ) + '_' + Math.floor(Math.random() * 1e6);
         var m = /^([a-z]+)\s*(\[[^\]]*\])?/i.exec(String(info || '').trim());
@@ -2995,6 +3024,11 @@
 
     document.addEventListener('keydown', function (ev) {
         if (ev.key === 'Escape') {
+            // 图放大开着时，Esc 先关它（lightbox 自己也会关，这里只是别让面板跟着一起关）
+            if (window.Lightbox && Lightbox.isOpen && Lightbox.isOpen()) {
+                Lightbox.close();
+                return;
+            }
             var open = document.querySelector('.modal.on');
             if (open) { open.className = 'modal'; return; }
             // 编辑态下 Esc 先回写作态，再按一次才退出编辑器
