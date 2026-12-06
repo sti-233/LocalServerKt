@@ -414,7 +414,7 @@
                     id: 'cacheStorage',
                     use: 'none',
                     label: 'Cache Storage',
-                    hint: 'Service Worker 的离线缓存前置；本项目没用',
+                    hint: '知识页的 Service Worker 用它缓存页面与接口；需要 https 或 localhost',
                     run: function (done) {
                         if (!window.caches || !caches.open) { done(false); return; }
                         try {
@@ -990,7 +990,7 @@
                     hint: '剪贴板不可用时的降级方案（本页已内置）',
                     run: function (done) { done(typeof document.execCommand === 'function'); }
                 },
-                { id: 'serviceWorker', use: 'none', label: 'Service Worker', hint: '知识页预留了接口但还没启用；离线能力的前置', run: function (done) { done('serviceWorker' in navigator); } },
+                { id: 'serviceWorker', use: 'dep', label: 'Service Worker', hint: '知识页用它做离线可读；需要 https 或 localhost', run: function (done) { done('serviceWorker' in navigator); } },
                 {
                     id: 'visibility',
                     use: 'dep',

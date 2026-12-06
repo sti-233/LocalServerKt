@@ -7,6 +7,7 @@
     <script src="/resources/lib/theme.js"></script>
     <script src="/resources/lib/server-guard.js"></script>
     <script src="/resources/config.js"></script>
+    <script src="/resources/lib/server-url.js"></script>
     <script src="/resources/lib/idb-store.js"></script>
     <style>
         * { box-sizing: border-box; }
@@ -450,8 +451,10 @@
             quality: 'standard'
         };
 
-        // 代理服务器地址
-        const PROXY_SERVER = 'http://' + SERVER_IP;
+        // 代理服务器地址：主机名一律用 SERVER_IP（见 lib/server-url.js），只有协议跟着页面走。
+        // 不用 location.origin 拼：本服务按 IP 直连使用，从 localhost/域名进来时
+        // 拼出来的地址换台设备就打不开；而写死 http:// 又会被 https 页面当混合内容拦掉。
+        const PROXY_SERVER = ServerUrl.base();
 
         // 音乐缓存 - 存储歌曲的Blob对象
         const musicCache = new Map();

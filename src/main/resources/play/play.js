@@ -5,9 +5,11 @@
  * **本文件不含任何游戏规则判定**——一切以服务端下发的 state 为准，
  * 前端只负责把 state 画出来、按用户点击发 action。
  *
- * WS 地址必须跟着当前页面的 origin 走，但协议一律是 ws://：
- * 本服务没有 TLS 终结，只有明文 HTTP/WS 端口，按页面协议拼 wss:// 会在握手阶段失败。
- * host 跟着当前页面走 —— 写死服务器 IP 时用域名/反代进来会对不上。
+ * WS 地址用 /config.js 下发的 SERVER_IP（经 lib/server-url.js 拼），
+ * 只有协议跟着页面走（https → wss）：本服务同时监听 80（明文）与 1145（HTTPS），
+ * 在 https 页面上拼 ws:// 会被浏览器当混合内容直接拦掉。
+ * 主机名**不要**用 location.host —— 本服务按 IP 直连使用，从 localhost / 域名进来时
+ * 拼出来的地址换台设备就打不开了。
  *
  * 兼容 Chrome 80：不用可选链之外的 ES2020+ 语法（?. 与 ?? 可用），DOM 用 createElement 拼。
  */
@@ -40,8 +42,11 @@
     }
 
     function wsUrl() {
-        // 一律 ws://：服务端只有明文 WS 端口，没有 TLS 终结。
-        return 'ws://' + location.host + WS_PATH;
+        // 主机名用 SERVER_IP、协议跟着页面走（https → wss）。
+        // ServerUrl 由 lib/server-url.js 提供（五个 play 页面都引了）；
+        // 真没加载到就退回同源，至少别让页面连都连不上。
+        if (global.ServerUrl) return global.ServerUrl.ws(WS_PATH);
+        return (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + WS_PATH;
     }
 
     function setStatus(s) {

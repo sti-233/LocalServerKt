@@ -6,6 +6,8 @@
     <link rel="stylesheet" href="/resources/lib/theme.css">
     <script src="/resources/lib/theme.js"></script>
     <script src="/resources/lib/server-guard.js"></script>
+    <script src="/resources/config.js"></script>
+    <script src="/resources/lib/server-url.js"></script>
     <link rel="stylesheet" href="/resources/lib/lightbox.css">
     <script src="/resources/lib/lightbox.js"></script>
     <style>
@@ -396,8 +398,9 @@
                     uploadSocket = null;
                     try { old.close(); } catch (e) { /* 已经关了 */ }
                 }
-                // host 跟着当前页面走（用域名/反代进来才对得上），与 chat.html 同拼法
-                var url = 'ws://' + location.host + '/album/ws';
+                // 主机名用 SERVER_IP（见 lib/server-url.js），协议跟着页面走（https → wss），
+                // 否则 https 页面上这条 WS 会被当混合内容拦掉
+                var url = ServerUrl.ws('/album/ws');
                 var ws;
                 var done = false;
                 function finish(value) {

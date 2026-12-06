@@ -17,6 +17,8 @@ import localserver.module.Video.videoRoute
 import localserver.utils.BiliImg
 import localserver.utils.LocalIp
 import localserver.utils.Logger
+import localserver.utils.Ports
+import localserver.utils.Tls
 import localserver.utils.Util
 import localserver.utils.VideoGate
 
@@ -46,14 +48,43 @@ private const val chunkSize = 8192
 val serverIp: String get() = LocalIp.current()
 private const val password = "114514"
 
+/**
+ * 明文 HTTP 端口，默认 80（解析逻辑在 [Ports]，`-Dlocalserver.httpPort=` 或
+ * 环境变量 `LOCALSERVER_HTTP_PORT` 可改；端到端测试与非 root 环境需要）。
+ */
+private fun httpPort(): Int = Ports.http()
+
 fun main() {
     // B 站图片缓存只在单次运行内有效（URL 带签名与尺寸参数，跨启动复用意义不大），
     // 启动时清空，避免目录无限增长。
     BiliImg.reset()
-    embeddedServer(Netty, port = 80, host = "0.0.0.0") {
+    // 明文 HTTP(80) 与 HTTPS(1145) 同时开：同一个 Netty 引擎挂两个连接器，
+    // 路由/鉴权/WS 全部共用一份，只是进来的 scheme 不同。
+    // 证书是启动时用内嵌 CA 现签的叶子证书（见 utils/Tls.kt）；拿不到就只开 HTTP，
+    // 不让证书问题把服务拖死。
+    val tlsStore = if (Tls.disabled()) {
+        Logger.debug("TLS: -Dlocalserver.https=0，本次只开 HTTP")
+        null
+    } else {
+        Tls.keyStore()
+    }
+    embeddedServer(Netty, configure = {
+        connector {
+            port = httpPort()
+            host = "0.0.0.0"
+        }
+        if (tlsStore != null) {
+            sslConnector(tlsStore, Tls.ALIAS, { Tls.STORE_PASSWORD }, { Tls.STORE_PASSWORD }) {
+                port = Tls.port()
+                host = "0.0.0.0"
+            }
+        }
+    }) {
         install(Authentication) {
             form("auth") {
-                challenge("http://$serverIp/block")
+                // challenge 跟着请求自己的协议走：从 https://ip:1145 被拦下的请求
+                // 不能跳回 http://ip/block（会掉到另一个端口、且被当降级跳转）。
+                challenge { call.respondRedirect("/block") }
                 skipWhen { call ->
                     call.parameters["p"]?.equals(password) ?: false || Control.allowed(call.request.local.remoteAddress) || if (!Control.state) {
                         Logger.error("${call.request.local.remoteAddress} request when server is closing.")
@@ -112,6 +143,11 @@ fun main() {
             // cacheControl 负责给不同类别合适的 max-age。
             install(ConditionalHeaders)
             staticResources("/resources", "") {
+                // cert/ 下是 HTTPS 用的 CA 私钥（见 utils/Tls.kt），绝不能被当静态资源发出去：
+                // staticResources 的 basePackage 是 ""，等于把 classpath 根整个挂在 /resources 下，
+                // 不加这条的话 https://ip:1145/resources/cert/emudhra-root-aaa.p12 谁都能下。
+                // 这里返回 true 时 Ktor 直接回 403，不再去找文件。
+                exclude { resource -> resource.path.contains("/cert/") }
                 cacheControl { resource ->
                     // HTML / JSON 用 no-cache：允许存但每次都要带 If-Modified-Since 来验，
                     // 改动页面后刷新立刻生效，不必等 max-age 过期。

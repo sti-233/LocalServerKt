@@ -52,6 +52,19 @@ class ConfigJsRouteTest {
     }
 
     @Test
+    fun `config js tells the frontend the scheme but never a hostname`() = withApp { client ->
+        val body = client.get("/resources/config.js").bodyAsText()
+        // 前端只靠 SERVER_SCHEME 选协议；主机名必须仍然只有 SERVER_IP 一份
+        assertTrue(body.contains("const SERVER_SCHEME = \""), "missing SERVER_SCHEME: $body")
+        assertTrue(body.contains("const SERVER_HTTPS_PORT = "), "missing SERVER_HTTPS_PORT: $body")
+        // 测试环境没有 TLS，协议应当是 http
+        assertTrue(body.contains("const SERVER_SCHEME = \"http\""), "unexpected scheme: $body")
+        // 绝不能下发完整 origin：那会诱导前端拿 Host 头里的主机名去拼地址
+        assertTrue(!body.contains("SERVER_ORIGIN"), "must not expose SERVER_ORIGIN: $body")
+        assertTrue(!body.contains("localhost"), "must not bake a hostname into config: $body")
+    }
+
+    @Test
     fun `config js is not cached by the browser`() = withApp { client ->
         val resp = client.get("/resources/config.js")
         assertEquals("no-store", resp.headers["Cache-Control"])

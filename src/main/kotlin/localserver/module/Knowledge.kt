@@ -45,26 +45,39 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object Knowledge {
 
-    // ===== Service Worker 预留（暂不实现）=====
+    // ===== Service Worker（离线可读）=====
 
     /**
      * 是否启用 Service Worker。
      *
-     * 现在是 **false**：SW 只在安全上下文（https 或 localhost）注册，而这个服务是局域网
-     * 明文 http —— 手机通过 `192.168.x.x` 打开时 `navigator.serviceWorker` 直接是
-     * undefined，注册必然失败。等有 TLS 终结（反代）或改用 localhost 访问再打开。
+     * 之前是 **false**：SW 只在安全上下文（https 或 localhost）注册，而本服务原本只有
+     * 局域网明文 http —— 手机通过 `192.168.x.x` 打开时 `navigator.serviceWorker` 直接是
+     * undefined，注册必然失败。现在 1145 端口提供 HTTPS（见 [localserver.utils.Tls]），
+     * 条件满足，故打开。
      *
-     * 打开时需要做三件事（都已在本模块里预留好，届时**不用改任何已有端点**）：
-     * 1. 把 [SW_SCRIPT] 指向的文件放进 `src/main/resources/`；
-     * 2. `capabilities` 自动回 `sw:true`，页面据此注册；
-     * 3. 写接口的幂等键（[IDEMPOTENCY_HEADER]）保证离线队列重放不会造出重复条目。
+     * 注意**必须走 https 或 localhost**：从 `http://192.168.x.x` 进知识页时
+     * `navigator.serviceWorker` 仍为 undefined，页面会跳过注册并提示"离线功能需要 https"。
+     * 这不是 bug，是浏览器的硬约束 —— 明文 http 上不允许注册 SW。
+     *
+     * 脚本在 `src/main/resources/knowledge-sw.js`（随静态资源发布到
+     * `/resources/knowledge-sw.js`），策略与取舍写在那边的注释里。
      */
-    const val SW_ENABLED = false
+    const val SW_ENABLED = true
 
-    /** SW 作用域：只吞知识页，别碰聊天/相册/视频那些带身份的路径 */
+    /**
+     * SW 作用域。
+     *
+     * **必须显式传给 `register()`**：脚本放在 `/resources/` 下，默认作用域就是整个
+     * `/resources/`，那样会把聊天、相册、视频、游戏页一起接管 —— 那些页面的缓存语义
+     * 跟知识页完全不同，被顺手缓存会导致"改了页面刷新不生效"之类的怪事。
+     *
+     * 这里用路径前缀而非目录：`/resources/knowledge.html` 以 `/resources/knowledge`
+     * 开头，所以页面落在作用域内；同级的 `chat.html`、`album.html` 不匹配，不受影响。
+     * 注册比默认作用域**更窄**是允许的，不需要 `Service-Worker-Allowed` 响应头。
+     */
     const val SW_SCOPE = "/resources/knowledge"
 
-    /** 未来 SW 脚本的位置（现在不存在，`/resources/knowledge-sw.js` 会 404） */
+    /** SW 脚本位置（`src/main/resources/knowledge-sw.js`） */
     const val SW_SCRIPT = "/resources/knowledge-sw.js"
 
     /**

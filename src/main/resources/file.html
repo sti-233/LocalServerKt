@@ -7,6 +7,7 @@
     <script src="/resources/lib/theme.js"></script>
     <script src="/resources/lib/server-guard.js"></script>
     <script src="/resources/config.js"></script>
+    <script src="/resources/lib/server-url.js"></script>
     <script src="/resources/lib/page-store.js"></script>
     <style>
         * { box-sizing: border-box; }
@@ -157,7 +158,9 @@
         function saveShowHidden() {
             store.set('showHidden', '1');
         }
-        const API = () => location.protocol === 'file:' ? 'http://' + SERVER_IP : '';
+        // 接口地址一律走 SERVER_IP（见 lib/server-url.js）：页面可能从 localhost/域名进来，
+        // 同源相对路径虽然能用，但换台设备打开的页面就会指向别处，统一成 IP 更稳。
+        const API = () => ServerUrl.base();
         const fileList = document.getElementById('fileList');
         const pathInput = document.getElementById('pathInput');
         const upBtn = document.getElementById('upBtn');

@@ -7,6 +7,7 @@
     <script src="/resources/lib/theme.js"></script>
     <script src="/resources/lib/server-guard.js"></script>
     <script src="/resources/config.js"></script>
+    <script src="/resources/lib/server-url.js"></script>
     <style>
         * { box-sizing: border-box; }
         html, body { height: 100%; }
@@ -139,8 +140,9 @@
         }
 
         function connect() {
-            // 一律用 ws://：服务端只有明文 WS 端口，没有 TLS 终结，wss:// 握不上手。
-            const url = 'ws://' + (location.protocol === 'file:' ? SERVER_IP : location.hostname) + '/terminal';
+            // 主机名用 SERVER_IP（见 lib/server-url.js），协议跟着页面走（https → wss）。
+            // 以前这里用 location.hostname，它不含端口，从 https://ip:1145 进来会连到 443。
+            const url = ServerUrl.ws('/terminal');
             ws = new WebSocket(url);
             ws.onopen = () => {
                 connDot.classList.add('ok');

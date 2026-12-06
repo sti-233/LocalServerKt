@@ -16,6 +16,7 @@ import io.ktor.http.contentType
 import io.ktor.server.application.install
 import io.ktor.server.auth.Authentication
 import io.ktor.server.auth.form
+import io.ktor.server.http.content.staticResources
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import io.ktor.server.websocket.WebSockets
@@ -100,12 +101,12 @@ class KnowledgeRouteTest {
     }
 
     @Test
-    fun `capabilities advertises the service worker hook as disabled`() = withApp { client ->
+    fun `capabilities advertises the service worker hook as enabled`() = withApp { client ->
         val resp = client.get("/api/knowledge/capabilities")
         val body = json.parseToJsonElement(resp.bodyAsText()).jsonObject
         assertEquals(200, resp.status.value)
-        assertEquals(false, body["sw"]!!.jsonPrimitive.boolean, "SW 现在应该是关着的")
-        // 端点表是给将来的 SW 用的启动入口，必须一直在
+        assertEquals(true, body["sw"]!!.jsonPrimitive.boolean, "有 HTTPS 之后 SW 应当打开")
+        // 端点表是 SW 的启动入口，必须一直在
         val endpoints = body["endpoints"]!!.jsonObject
         assertNotNull(endpoints["snapshot"])
         assertNotNull(endpoints["rev"])
@@ -113,6 +114,58 @@ class KnowledgeRouteTest {
         assertEquals(
             "Idempotency-Key",
             body["hints"]!!.jsonObject["idempotencyHeader"]!!.jsonPrimitive.content
+        )
+    }
+
+    @Test
+    fun `service worker scope only covers the knowledge page`() = withApp { client ->
+        val body = json.parseToJsonElement(
+            client.get("/api/knowledge/capabilities").bodyAsText()
+        ).jsonObject
+        val hints = body["hints"]!!.jsonObject
+        val scope = hints["scope"]!!.jsonPrimitive.content
+        val script = hints["script"]!!.jsonPrimitive.content
+        // 作用域必须窄到只吞知识页：脚本在 /resources/ 下，默认作用域是整个 /resources/，
+        // 那样会把聊天/相册/视频页一起接管
+        assertTrue(scope.startsWith("/resources/knowledge"), "scope 太宽：$scope")
+        assertTrue(
+            "/resources/knowledge.html".startsWith(scope),
+            "页面必须落在作用域内：scope=$scope"
+        )
+        for (other in listOf("/resources/chat.html", "/resources/album.html", "/resources/video/index.html")) {
+            assertTrue(!other.startsWith(scope), "作用域不该覆盖 $other")
+        }
+        assertEquals("/resources/knowledge-sw.js", script)
+    }
+
+    @Test
+    fun `service worker script exists and handles the offline paths`() {
+        // 脚本本身是静态资源，withApp 里没注册 staticResources，所以直接读 classpath。
+        // 这里防的是「capabilities 说 sw:true、脚本却不存在」——那种情况下页面注册会
+        // 静默失败，离线功能看起来开了但没效果。
+        val body = javaClass.classLoader.getResourceAsStream("knowledge-sw.js")
+            ?.use { it.readBytes().toString(Charsets.UTF_8) }
+            ?: error("knowledge-sw.js 不在 resources 根目录")
+        assertTrue(body.contains("addEventListener('install'"), "缺 install 处理")
+        assertTrue(body.contains("addEventListener('fetch'"), "缺 fetch 处理")
+        assertTrue(body.contains("addEventListener('activate'"), "缺 activate 处理")
+        assertTrue(body.contains("/api/knowledge/node"), "缺新建接口的离线排队")
+        assertTrue(body.contains("/api/knowledge/"), "缺读接口的离线兜底")
+        // 页面壳必须预缓存，否则断网连页面都打不开
+        assertTrue(body.contains("/resources/knowledge.html"), "缺页面壳预缓存")
+    }
+
+    @Test
+    fun `service worker script is served from the resources route`() = testApplication {
+        application {
+            install(Authentication) { form("auth") { skipWhen { true } } }
+            routing { staticResources("/resources", "") }
+        }
+        val resp = client.get("/resources/knowledge-sw.js")
+        assertEquals(HttpStatusCode.OK, resp.status)
+        assertTrue(
+            resp.headers["Content-Type"].orEmpty().contains("javascript"),
+            "Content-Type 不对：${resp.headers["Content-Type"]}"
         )
     }
 

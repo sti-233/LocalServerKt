@@ -1,6 +1,8 @@
 # LocalServerKt
 
-LocalServerKt 是使用 Ktor 对 [LocalServer](https://github.com/dfc2333/LocalServer) 的部分重写，额外扩展了聊天、控制、音乐、视频搜索、AI 对话、文件浏览与浏览器等模块。服务器运行在 `0.0.0.0:80`。
+LocalServerKt 是使用 Ktor 对 [LocalServer](https://github.com/dfc2333/LocalServer) 的部分重写，额外扩展了聊天、控制、音乐、视频搜索、AI 对话、文件浏览与浏览器等模块。服务器同时监听 `0.0.0.0:80`（明文 HTTP）与 `0.0.0.0:1145`（HTTPS）。
+
+HTTPS 用的证书是**启动时现签**的：内嵌的 CA（`src/main/resources/cert/emudhra-root-aaa.p12`）为当前内网 IP 签一张叶子证书，落到 jar 同目录的 `localserver-tls.p12`；IP 变了或临近过期会自动重签。这张 CA 在公网信任链里已被吊销，浏览器会报 `NET::ERR_CERT_REVOKED`，需要客户端自行信任该 CA。`-Dlocalserver.https=0` 只开 HTTP，`-Dlocalserver.httpsPort=` / `-Dlocalserver.httpPort=` 可改端口。
 
 ## 构建与运行
 

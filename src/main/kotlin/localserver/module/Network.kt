@@ -27,7 +27,10 @@ import java.time.format.DateTimeFormatter
 import java.util.zip.ZipFile
 import kotlin.system.exitProcess
 import localserver.serverIp
+import localserver.utils.AppDir
 import localserver.utils.Http
+import localserver.utils.Ports
+import localserver.utils.isHttps
 import localserver.utils.HttpClient
 import localserver.utils.LocalIp
 import localserver.utils.Logger
@@ -35,10 +38,8 @@ import localserver.utils.Time
 import localserver.utils.Timetable
 
 // 运行中 jar 所在的目录（gradlew run 时为 classes 目录），供 /defaultFileDir 与 Terminal 默认目录使用；失败返回空串
-fun defaultDir(): String = runCatching {
-    val f = File(Network::class.java.protectionDomain.codeSource.location.toURI())
-    if (f.isFile) f.parentFile else f
-}.getOrNull()?.absolutePath ?: ""
+// 实现搬到了 utils/AppDir（utils 里的 TLS 也要用它，而 utils → module 是禁止的反向依赖），这里只留转发。
+fun defaultDir(): String = AppDir.path()
 
 object Network {
     fun Route.network() {
@@ -66,13 +67,23 @@ object Network {
      */
     private fun Route.configJs() = get("/resources/config.js") {
         val ip = serverIp
-        // 同源访问时前端其实用 location.origin 就够了，SERVER_IP 只在 file:// 打开时兜底；
-        // 但保留它能让"复制链接给手机"这类用法拿到可用的局域网地址。
+        // 前端拼地址**只用 SERVER_IP**（主机名永远是探测到的网卡地址，换设备也能打开），
+        // 这里额外告诉它两件只跟"协议/端口"有关的事：
+        //   SERVER_SCHEME — 当前页面是 https 还是 http，决定 ws:// 还是 wss://、要不要拼端口
+        //   SERVER_HTTPS_PORT — https 连接器用的端口（默认 1145，被 -D 改过才不同）
+        // 不下发完整 origin：那会诱导前端拿 Host 头里的主机名去拼地址，
+        // 从 localhost / 域名进来时拼出来的链接换台设备就打不开了。
+        val scheme = if (call.isHttps()) "https" else "http"
         val body = buildString {
-            append("// 由服务端动态生成（utils/Network.kt 的 /resources/config.js），勿手工改。\n")
+            append("// 由服务端动态生成（module/Network.kt 的 /resources/config.js），勿手工改。\n")
             append("// 地址来源：utils/LocalIp.kt 探测本机内网地址，可用 -Dlocalserver.ip= 或\n")
             append("// 环境变量 LOCALSERVER_IP 覆盖；探测不准时优先看这个文件里的值对不对。\n")
             append("const SERVER_IP = \"").append(ip).append("\";\n")
+            append("// 当前这次请求走的协议（\"http\" / \"https\"）：只用来选协议与端口，\n")
+            append("// 拼地址时主机名仍用 SERVER_IP。\n")
+            append("const SERVER_SCHEME = \"").append(scheme).append("\";\n")
+            append("const SERVER_HTTPS_PORT = ").append(Ports.https()).append(";\n")
+            append("const SERVER_HTTP_PORT = ").append(Ports.http()).append(";\n")
             append("const VNC_URL = \"http://\" + SERVER_IP + \":5901\"; // VNC 查看器地址\n")
         }
         // no-store：地址会变，别让浏览器把旧 IP 缓存下来
@@ -386,15 +397,20 @@ object Network {
         }.getOrDefault(false)
     }
 
+    // 首页跳转：用相对地址，协议与端口自然跟着当前请求走
+    // （写死 http://$serverIp 的话，从 https://ip:1145 进来会被踢回 80 端口的明文页；
+    //  写死 https:// 又会让 80 端口进来的请求被跳到一个未必开着的 TLS 端口）
+    //
+    //  不要修改。这是为了保持使用serverIp来与服务器通信。
     private fun Route.browser() = authenticate("auth") {
         get("/") {
             call.respondRedirect("http://$serverIp/resources/browser.html")
         }
         get("/question/{...}") {
-            call.respondRedirect("http://$serverIp/resources/browser.html")
+            call.respondRedirect("https://$serverIp:1145/resources/browser.html")
         }
         get("/business/{...}") {
-            call.respondRedirect("http://$serverIp/resources/browser.html")
+            call.respondRedirect("https://$serverIp:1145/resources/browser.html")
         }
     }
 

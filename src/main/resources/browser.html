@@ -7,6 +7,7 @@
     <script src="/resources/lib/theme.js"></script>
     <script src="/resources/lib/server-guard.js"></script>
     <script src="/resources/config.js"></script>
+    <script src="/resources/lib/server-url.js"></script>
     <style>
         * { box-sizing: border-box; }
         body {
@@ -57,57 +58,318 @@
         button:hover { background: var(--accent-hover); }
         button.ghost { background: var(--accent-soft); color: var(--text); }
         button.ghost:hover { background: var(--accent-soft-strong); }
+        /* 离线时点不动的按钮：置灰并禁止点击，比点了没反应清楚 */
+        button.ghost.off {
+            opacity: .45; cursor: not-allowed;
+        }
+        button.ghost.off:hover { background: var(--accent-soft); }
         .links { display: flex; overflow-x: auto; }
         .links.links > * + * { margin-left: 8px; }
         .links + .links { margin-top: 8px; }
+        /* 离线提示条 */
+        #offlineBar {
+            display: none; align-items: center;
+            margin-bottom: 14px; padding: 8px 12px;
+            font-size: 12.5px; border-radius: 8px;
+            background: rgba(232, 163, 61, .14);
+            border: 1px solid var(--border);
+        }
+        #offlineBar.on { display: flex; }
+        #offlineBar .hint { color: var(--muted); margin-left: 6px; }
+        #offlineBar button {
+            margin-left: auto; padding: 3px 10px; font-size: 12px;
+            background: none; color: var(--accent);
+            border: 1px solid var(--border); border-radius: 6px;
+            cursor: pointer; font-family: inherit;
+        }
+        #offlineBar button:hover { border-color: var(--accent); }
+        #offlineBar button[disabled] { opacity: .5; cursor: default; }
+        /* SW 状态：平时很淡，出问题时才好查 */
+        .sw-state {
+            margin-top: 14px; padding-top: 10px;
+            border-top: 1px solid var(--border);
+            font-size: 11.5px; color: var(--muted);
+            word-break: break-all;
+        }
     </style>
     <script>
+        // 站内跳转一律用 /config.js 下发的 SERVER_IP（见 lib/server-url.js），只有协议跟着页面走：
+        // 本服务按 IP 直连使用，从 localhost / 域名进来时也不能拿 location.host 拼地址，
+        // 否则复制出去的链接换台设备就打不开。https 页面还得保持 https，否则会被当降级跳转。
         function go(){
             res = document.getElementById("inp").value;
             if (!res.startsWith("http://") && !res.startsWith("https://")) {
-                res = "http://" + SERVER_IP + "/" + res;
+                res = ServerUrl.url("/" + res);
             }
             if (res === VNC_URL) {
                 return
             }
             location.href = encodeURI(res);
         }
-        // 客户端 IP 不在 control 白名单（见 Control.kt 的 /canControl）时隐藏 control 端按钮
+        // 客户端 IP 不在 control 白名单（见 Control.kt 的 /canControl）时隐藏 control 端按钮。
+        // 请求失败（离线）时**保持原样**、不隐藏：把管理按钮藏起来会让人以为权限没了，
+        // 而实际上只是连不上服务器。
         fetch("/canControl").then(r => r.text()).then(t => {
             document.querySelectorAll("[data-control]").forEach(b => b.style.display = t === "true" ? "" : "none");
+        }).catch(() => { /* 离线：保持当前显示状态 */ });
+
+        // ===== 离线支持 =====
+        //
+        // 这个页面离线时唯一的价值是**还能打开**，并如实说明哪些链接此刻用不了。
+        // 作用域只覆盖 browser.html（见 browser-sw.js 顶部说明），
+        // 因此离线时只有同样有 SW 的页面才进得去 —— 目前是知识页。
+        var SW_URL = '/resources/browser-sw.js';
+        var SW_SCOPE = '/resources/browser';
+
+        // 有 Service Worker 兜底的站内路径 → 离线时改用的静态地址。
+        //
+        // 注意映射的目标是 `/resources/knowledge.html` 而不是 `/knowledge`：
+        // 后者是服务端的重定向路由，离线时请求根本到不了服务器；
+        // 而 knowledge-sw 的作用域是 `/resources/knowledge`，静态页那条路径才被它接管。
+        var OFFLINE_OK = { '/knowledge': '/resources/knowledge.html' };
+
+        function swSupported() {
+            return 'serviceWorker' in navigator && window.isSecureContext === true;
+        }
+
+        // SW 的真实状态，显示在页面上。离线打不开时这是唯一能自证的信息 ——
+        // 排查"为什么缓存没生效"时先看这里：没装 / 装失败 / 装了但没接管。
+        var swState = '注册中…';
+        var swScope = '';
+
+        if (swSupported()) {
+            navigator.serviceWorker.register(SW_URL, { scope: SW_SCOPE }).then(function () {
+                return navigator.serviceWorker.ready;
+            }).then(function (reg) {
+                swState = 'ok';
+                swScope = reg.scope;
+                refreshOffline();
+            }).catch(function (e) {
+                // 注册失败不影响在线使用，只是没有离线能力
+                swState = '注册失败：' + (e && e.message ? e.message : e);
+                console.warn('[browser] Service Worker 注册失败：', e);
+                refreshOffline();
+            });
+
+            // 首次访问时本页还没被 SW 接管（controller 为空），activate 里的
+            // clients.claim() 完成后才补上。不监听这个事件的话，页面会一直显示
+            // "还没被接管"，用户以为要手动刷新。
+            navigator.serviceWorker.addEventListener('controllerchange', function () {
+                refreshOffline();
+            });
+        } else {
+            swState = window.isSecureContext === false
+                ? '不可用：非安全上下文（需要 https 或 localhost）'
+                : '不可用：浏览器不支持 serviceWorker';
+        }
+
+        /**
+         * 知识页的 SW 装没装。
+         *
+         * 这一页的 SW 作用域是 `/resources/browser`，**管不到** `/resources/knowledge.html`
+         * —— 那个地址归 knowledge-sw 管。如果用户从没打开过知识页，那边就没装，
+         * 离线点过去只会拿到浏览器的错误页。所以按钮能不能用，得看**那边**装没装，
+         * 不能凭"我们俩都有 SW"想当然。
+         *
+         * 用 `getRegistrations()` 而不是 `getRegistration(scope)`：后者要精确匹配作用域
+         * 字符串，注册时多一个结尾斜杠就查不到。
+         */
+        var knowledgeReady = false;
+
+        function checkKnowledgeSW() {
+            if (!swSupported() || !navigator.serviceWorker.getRegistrations) return Promise.resolve(false);
+            return navigator.serviceWorker.getRegistrations().then(function (regs) {
+                knowledgeReady = regs.some(function (r) {
+                    return r.active && r.scope.indexOf('/resources/knowledge') >= 0;
+                });
+                return knowledgeReady;
+            }).catch(function () { return false; });
+        }
+
+        /**
+         * 判断"现在能不能用"。
+         *
+         * **不能只看 `navigator.onLine`**：它只反映网卡状态。局域网里最常见的故障是
+         * 「服务器关了 / 换了 IP / 手机连的是别的网段」，此时网卡好得很，`onLine` 仍是
+         * `true`，页面却什么都打不开 —— 而这一页偏偏又能从 SW 缓存里正常打开，
+         * 看起来一切正常，点哪个按钮都是浏览器的错误页。所以额外探一次服务器。
+         *
+         * 探针选 `/serverStatus`：它免鉴权、永远可达，而且**故意没被 SW 缓存**
+         * （见 browser-sw.js 的说明），所以它失败就等于"服务器真的连不上"。
+         */
+        var serverDown = false;
+
+        /** 探测超时：连不上时浏览器自己可能拖好几秒，超过就按"连不上"处理 */
+        var PROBE_TIMEOUT = 2500;
+
+        function probeServer() {
+            if (typeof AbortController === 'undefined') {
+                // 老浏览器没有 AbortController：退化成不设超时
+                return fetch('/serverStatus', { cache: 'no-store' })
+                    .then(function () { return false; })
+                    .catch(function () { return true; });
+            }
+            var ctl = new AbortController();
+            var timer = setTimeout(function () { ctl.abort(); }, PROBE_TIMEOUT);
+            return fetch('/serverStatus', { cache: 'no-store', signal: ctl.signal })
+                .then(function () { return false; })
+                .catch(function () { return true; })
+                .then(function (down) {
+                    clearTimeout(timer);
+                    return down;
+                });
+        }
+
+        /**
+         * 按可用状态调整按钮。
+         *
+         * 不可用时把没有 SW 兜底的按钮置灰 —— 点进去只会看到浏览器的网络错误页，
+         * 不如直接说明"这个要联网"。外站链接（bing/geogebra/ap）也一并置灰：
+         * 它们本来就要外网。有兜底的（知识页）则改指静态地址，让它真能打开。
+         */
+        function refreshOffline() {
+            var off = !navigator.onLine || serverDown;
+            var bar = document.getElementById('offlineBar');
+            if (bar) bar.className = off ? 'on' : '';
+
+            document.querySelectorAll('button.ghost').forEach(function (b) {
+                var oc = b.getAttribute('data-online-onclick') || b.getAttribute('onclick') || '';
+                var m = oc.match(/ServerUrl\.url\('([^']+)'\)/);
+                var fallback = m ? OFFLINE_OK[m[1]] : null;
+                // 有兜底路径还不够：知识页那个 SW 没装的话，离线点过去照样是错误页
+                var okOffline = !!fallback && knowledgeReady;
+
+                b.classList.toggle('off', off && !okOffline);
+                b.disabled = off && !okOffline;
+
+                if (okOffline) {
+                    // 离线时指向静态页；恢复在线后换回原来的路由
+                    if (off) {
+                        if (!b.hasAttribute('data-online-onclick')) {
+                            b.setAttribute('data-online-onclick', b.getAttribute('onclick'));
+                        }
+                        b.setAttribute('onclick', "location.href = ServerUrl.url('" + fallback + "')");
+                    } else if (b.hasAttribute('data-online-onclick')) {
+                        b.setAttribute('onclick', b.getAttribute('data-online-onclick'));
+                        b.removeAttribute('data-online-onclick');
+                    }
+                }
+            });
+
+            // 提示语按"知识页能不能离线打开"分别说，别让人以为所有页都还在
+            var hint = document.getElementById('offlineHint');
+            if (hint) {
+                hint.textContent = knowledgeReady
+                    ? '只能打开已缓存的页面（知识页）；其余需要联网'
+                    : '只能打开已缓存的页面；知识页还没缓存过，联网打开一次后即可离线';
+            }
+
+            // SW 状态：离线排查时先看这一行
+            var st = document.getElementById('swState');
+            if (st) {
+                var line = '离线缓存：' + swState;
+                if (swScope) {
+                    // 只显示作用域的路径部分。**不能用 location.origin 去截**
+                    // （项目约定：站内地址一律不拿 location 拼，见 lib/server-url.js），
+                    // 这里只是展示，用 URL 解析取 pathname 即可。
+                    var scopePath = swScope;
+                    try { scopePath = new URL(swScope).pathname; } catch (e) { }
+                    line += '（作用域 ' + scopePath + '）';
+                }
+                if (swState === 'ok' && navigator.serviceWorker && !navigator.serviceWorker.controller) {
+                    line += ' · 但本页还没被接管，刷新一次即可';
+                }
+                st.textContent = line;
+            }
+        }
+
+        /** 先按网卡状态立刻画一次，再用探测结果修正 —— 别让页面空等一秒才提示 */
+        function refresh() {
+            refreshOffline();
+            Promise.all([probeServer(), checkKnowledgeSW()]).then(function (r) {
+                serverDown = r[0];
+                refreshOffline();
+            });
+        }
+
+        // 探测会超时（服务器慢、刚开机、Wi-Fi 正在重连），超时后按"连不上"画。
+        // 探测会超时（服务器慢、刚开机、Wi-Fi 正在重连），超时后按"连不上"画。
+        // 给一个手动重试：否则用户只能刷新整页才能重新判断。
+        //
+        // **绑定必须等 DOM 就绪**：这段脚本在 <head> 里，此刻 #offlineRetry 还不存在，
+        // 直接 getElementById 会拿到 null 并抛异常 —— 异常会中断后面整段初始化，
+        // 表现为「页面能打开但离线提示从不出现」，而且只在离线时看得出来。
+        function bindRetry() {
+            var retry = document.getElementById('offlineRetry');
+            if (!retry) return;
+            retry.onclick = function () {
+                var btn = this;
+                btn.disabled = true;
+                btn.textContent = '检测中…';
+                refresh();
+                setTimeout(function () {
+                    btn.disabled = false;
+                    btn.textContent = '重试';
+                }, PROBE_TIMEOUT + 300);
+            };
+        }
+
+        window.addEventListener('online', refresh);
+        window.addEventListener('offline', function () {
+            // 网卡断了就不用再探，直接按离线画
+            serverDown = true;
+            refreshOffline();
         });
+        document.addEventListener('visibilitychange', function () {
+            if (document.visibilityState === 'visible') refresh();
+        });
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', function () {
+                bindRetry();
+                refresh();
+            });
+        } else {
+            bindRetry();
+            refresh();
+        }
     </script>
 </head>
 <body>
     <div class="card">
         <h1>跳转</h1>
+        <div id="offlineBar">
+            <span id="offlineText">服务器连不上</span>
+            <span class="hint" id="offlineHint">只能打开已缓存的页面（知识页）；其余需要联网</span>
+            <button id="offlineRetry" type="button">重试</button>
+        </div>
         <div class="row">
             <input id="inp" type="text" placeholder="输入地址">
             <button onclick="go()">Go</button>
         </div>
         <div class="links">
-            <button class="ghost" onclick="location.href = 'http://' + SERVER_IP + '/chat'">chat</button>
-            <button class="ghost" onclick="location.href = 'http://' + SERVER_IP + '/album'">album</button>
-            <button class="ghost" onclick="location.href = 'http://' + SERVER_IP + '/ai'">ai</button>
-            <button class="ghost" onclick="location.href = 'http://' + SERVER_IP + '/music'">music</button>
-            <button class="ghost" onclick="location.href = 'http://' + SERVER_IP + '/video'">video</button>
-            <button class="ghost" onclick="location.href = 'http://' + SERVER_IP + '/play'">play</button>
-            <button class="ghost" onclick="location.href = 'http://' + SERVER_IP + '/knowledge'">knowledge</button>
-            <button class="ghost" onclick="location.href = 'http://' + SERVER_IP + '/timetable'">timetable</button>
-            <button class="ghost" onclick="location.href = 'http://' + SERVER_IP + '/environment'">environment</button>
-            <button class="ghost" onclick="location.href = 'http://' + SERVER_IP + '/setting'">setting</button>
-            <button class="ghost" data-control onclick="location.href = 'http://' + SERVER_IP + '/control'">control</button>
-            <button class="ghost" data-control onclick="location.href = 'http://' + SERVER_IP + '/terminal'">terminal</button>
-            <button class="ghost" data-control onclick="location.href = 'http://' + SERVER_IP + '/file'">file</button>
+            <button class="ghost" onclick="location.href = ServerUrl.url('/chat')">chat</button>
+            <button class="ghost" onclick="location.href = ServerUrl.url('/album')">album</button>
+            <button class="ghost" onclick="location.href = ServerUrl.url('/ai')">ai</button>
+            <button class="ghost" onclick="location.href = ServerUrl.url('/music')">music</button>
+            <button class="ghost" onclick="location.href = ServerUrl.url('/video')">video</button>
+            <button class="ghost" onclick="location.href = ServerUrl.url('/play')">play</button>
+            <button class="ghost" onclick="location.href = ServerUrl.url('/knowledge')">knowledge</button>
+            <button class="ghost" onclick="location.href = ServerUrl.url('/timetable')">timetable</button>
+            <button class="ghost" onclick="location.href = ServerUrl.url('/environment')">environment</button>
+            <button class="ghost" onclick="location.href = ServerUrl.url('/setting')">setting</button>
+            <button class="ghost" data-control onclick="location.href = ServerUrl.url('/control')">control</button>
+            <button class="ghost" data-control onclick="location.href = ServerUrl.url('/terminal')">terminal</button>
+            <button class="ghost" data-control onclick="location.href = ServerUrl.url('/file')">file</button>
         </div>
         <div class="links">
             <button class="ghost" onclick="location.href = 'http://192.168.125.1'">ap</button>
-            <button class="ghost" data-control onclick="location.href = 'http://' + SERVER_IP + '/vnc'">vnc</button>
-            <button class="ghost" data-control onclick="location.href = 'http://' + SERVER_IP + '/help'">help</button>
+            <button class="ghost" data-control onclick="location.href = ServerUrl.url('/vnc')">vnc</button>
+            <button class="ghost" data-control onclick="location.href = ServerUrl.url('/help')">help</button>
             <button class="ghost" data-control onclick="location.href = 'https://cn.bing.com'">bing</button>
             <button class="ghost" data-control onclick="location.href = 'https://www.geogebra.org/classic'">geogebra classic</button>
             <button class="ghost" data-control onclick="location.href = 'https://www.geogebra.org/graphing'">geogebra graphing</button>
         </div>
+        <div id="swState" class="sw-state">离线缓存：检测中…</div>
     </div>
 </body>
 </html>

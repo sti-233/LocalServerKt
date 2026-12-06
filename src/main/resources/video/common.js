@@ -1,14 +1,12 @@
 /**
  * B站视频模块共用工具。
- * 依赖 /resources/config.js 提供的 SERVER_IP。
+ * 依赖 /resources/config.js 与 lib/server-url.js。
  */
 
-// 优先用当前页面的 origin：这样无论从 192.168.x.x、127.0.0.1 还是 localhost 访问都能正常请求，
-// 避免 config.js 里写死的 SERVER_IP 与实际访问地址不一致时出现跨域失败。
-// 仅当页面是通过 file:// 直接打开（无 origin）时，才回退到 config.js 的 SERVER_IP。
-const PROXY_SERVER = (location.origin && location.origin.startsWith('http'))
-    ? location.origin
-    : ('http://' + SERVER_IP);
+// 接口地址一律用 SERVER_IP（见 lib/server-url.js），只有协议跟着页面走：
+// 不用 location.origin 拼 —— 本服务按 IP 直连使用，从 localhost / 域名进来时
+// 拼出来的地址换台设备就打不开；而写死 http:// 又会被 https 页面当混合内容拦掉。
+const PROXY_SERVER = (typeof ServerUrl === 'object' && ServerUrl) ? ServerUrl.base() : ('http://' + SERVER_IP);
 
 /**
  * B 站图片(封面/头像)有 Referer 限制，统一走 /biliImg 代理。
@@ -471,7 +469,7 @@ const VIDEO_STATUS_URL = '/videoStatus';
 const VIDEO_STATUS_INTERVAL = 20000;
 
 function checkVideoGate() {
-    if (!(location.origin && location.origin.startsWith('http'))) return;
+    if (!(location.protocol === 'http:' || location.protocol === 'https:')) return;
     fetch(PROXY_SERVER + VIDEO_STATUS_URL, { cache: 'no-store' })
         .then(function (res) { return res.ok ? res.json() : null; })
         .then(function (o) {

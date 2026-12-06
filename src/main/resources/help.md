@@ -1,8 +1,10 @@
 # LocalServerKt 端点一览
 
-> 基础地址：`http://<serverIp>/`。除特别标注外均为 GET；「鉴权」列：`auth` = form 域（白名单 IP 放行），`control` = basic 域（白名单 IP 放行），`—` = 无。
+> 基础地址：`http://<serverIp>/`，同时提供 HTTPS：`https://<serverIp>:1145/`（同一进程、同一套路由）。除特别标注外均为 GET；「鉴权」列：`auth` = form 域（白名单 IP 放行），`control` = basic 域（白名单 IP 放行），`—` = 无。
 >
-> **WebSocket 一律用 `ws://<host>/...`**：本服务只监听明文 HTTP/WS 端口，没有 TLS 终结，按页面协议拼成 `wss://` 只会在握手阶段直接失败（`chat.html`、`terminal.html`、`play/play.js` 三处同一拼法）。host 跟着当前页面走（用域名或反代进来才对得上），只有在 `file://` 直开时才退回 `/config.js` 探测到的网卡地址。
+> **拼地址一律用 `SERVER_IP`，只有协议跟着页面走**：主机名永远取 `/resources/config.js` 下发的网卡地址（服务按 IP 直连使用，从 localhost / 域名 / 反代进来时也不能用 `location.host` 拼，否则链接复制到别的设备就打不开）；协议按页面决定 —— https 页面用 `wss://` + `:1145`，否则 `ws://`。统一走 `lib/server-url.js` 的 `ServerUrl.ws(path)` / `ServerUrl.url(path)`，不要自己拼。服务端同时监听 80（明文）与 1145（HTTPS），https 页面上拼 `ws://` 会被浏览器当混合内容拦掉。
+>
+> HTTPS 用的证书是**启动时现签**的：`cert/emudhra-root-aaa.p12`（内嵌 CA）签出一张 SAN 覆盖当前内网 IP 的叶子证书，落到 jar 同目录的 `localserver-tls.p12`；换 IP 或临近过期会自动重签。这张 CA 在公网信任链里已被吊销，浏览器会报 `NET::ERR_CERT_REVOKED`，需要客户端自行信任该 CA（或手动忽略）。`-Dlocalserver.https=0` 可只开 HTTP，`-Dlocalserver.httpsPort=` / `-Dlocalserver.httpPort=` 改端口。
 
 ## Chat（聊天）
 | 端点 | 鉴权 | 用法 |
@@ -263,7 +265,7 @@ control 用户可以临时禁言某人（`/control` 面板的「禁言」卡片�
 |---|---|---|
 | `/knowledge` | auth | 跳转 `knowledge.html`：一个页面，三个视图（网络图 / 列表搜索 / 回收站） |
 | `/api/knowledge/whoami` | auth | 回 `{ok, me, control}`；页面启动的第一个请求，挂 auth 不挂 control |
-| `/api/knowledge/capabilities` | auth | 回 `{ok, module, api, sw, endpoints, hints}`，`no-store`。**Service Worker 的预留入口**：现在 `sw: false`，前端据此跳过注册 |
+| `/api/knowledge/capabilities` | auth | 回 `{ok, module, api, sw, endpoints, hints}`，`no-store`。`sw: true` 表示支持离线，`hints.scope`/`hints.script` 是注册参数 |
 | `/api/knowledge/rev` | auth | 回 `{ok, rev}`，`no-store`；给轮询兜底用 |
 | `/api/knowledge/graph?since=` | auth | 全量或增量快照 `{ok, rev, full, nodes, edges, removedNodes, removedEdges}`。`since=0`（或传未来值）回全量；节点在图里只带 `excerpt` + `bodyLength`，正文要单条取 |
 | `/api/knowledge/node?id=` | auth | 单条详情 `{ok, node, edges}`，含完整 `body` 与它所有连线 |
@@ -299,11 +301,24 @@ control 用户可以临时禁言某人（`/control` 面板的「禁言」卡片�
 - **布局坐标不上服务端**：节点的位置存在浏览器 IndexedDB（`knowledge_layout`），
   同一个人下次打开还是那个样子；别人看到的是他们自己的排布。增量合并时已有节点坐标一律不动，
   只有真正新增的节点才进布局计算 —— 否则每次有人改动所有人的图都会跳一下。
-- **Service Worker 的预留位**：`GET /api/knowledge/capabilities` 的 `sw` 与 `hints`
-  （`deltaParam`、`idempotencyHeader`、`scope`、`script`）就是将来 SW 的启动参数。
-  真加 SW 时只需三步：放一份 `knowledge-sw.js`、把 `Knowledge.SW_ENABLED` 改成 `true`
-  （`capabilities` 的 `sw` 随之变 true）、页面在拿到 `sw:true` 后用 `hints.scope` 去注册。
-  **不改任何已有端点**：`/graph?since=` 天然支持增量、`Idempotency-Key` 天然支持离线重放。
+- **Service Worker（离线可读）**：`sw: true`，脚本是 `/resources/knowledge-sw.js`，
+  作用域 `/resources/knowledge`（**必须显式传给 `register()`** —— 脚本在 `/resources/` 下，
+  默认作用域是整个 `/resources/`，会把聊天/相册/视频页一起接管）。
+  **只在安全上下文注册**：`https://<ip>:1145` 或 `localhost`；从 `http://192.168.x.x`
+  进来时 `navigator.serviceWorker` 是 `undefined`，页面跳过注册、在线功能不受影响。
+  策略：页面壳与静态资源 stale-while-revalidate（断网能开页），读接口网络优先、失败回退缓存，
+  写操作**只排队新建**（`POST /api/knowledge/node`，靠 `Idempotency-Key` 幂等）；
+  编辑/删除/连线/标签断网时直接失败 —— 它们带 `version` 乐观锁，重放一个基于旧版本的修改
+  只会拿到 409，让用户以为存上了更糟。队列在 IndexedDB（库 `knowledge-sw`），
+  联网后由 Background Sync 或页面的 `online` 事件重放，顶栏下面有提示条显示待同步条数。
+- **跳转页（`browser.html`）也有离线支持**，用独立的 `browser-sw.js`（作用域 `/resources/browser`，
+  与知识页那个互不覆盖）：它只做页面壳预缓存 + `/canControl` 网络优先，**没有**离线队列
+  （那一页没有任何写操作）。`/serverStatus` 刻意不缓存 —— 它是"服务器还活着吗"的探针。
+  判断"现在能不能用"时**不能只看 `navigator.onLine`**：局域网里最常见的是服务器关了/换了 IP，
+  此时网卡正常、`onLine` 仍是 `true`，而这一页又能从缓存打开，看着一切正常却点哪都报错。
+  所以额外探一次 `/serverStatus`（2.5 秒超时 + 手动「重试」）。连不上时没有缓存的按钮置灰，
+  知识页按钮改指 `/resources/knowledge.html`（`/knowledge` 是服务端重定向路由，离线到不了），
+  并且只有在 knowledge-sw 确实装过之后才允许点（用 `getRegistrations()` 逐个比作用域）。
 
 ## Network（网络代理）
 | 端点 | 鉴权 | 用法 |

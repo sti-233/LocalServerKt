@@ -35,8 +35,8 @@ import localserver.utils.Logger
 import localserver.utils.Secrets
 import localserver.utils.Time
 import localserver.utils.Util
+import localserver.utils.serverBaseUrl
 import localserver.utils.toModelJson
-import localserver.serverIp
 import kotlin.time.Duration.Companion.seconds
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -403,7 +403,7 @@ object Ai {
         call.respondText(
             json.encodeToString(AiShareResponse(
                 token = share.token,
-                url = shareUrl(share.token),
+                url = shareUrl(call, share.token),
                 convId = share.convId
             )),
             contentType = ContentType.Application.Json
@@ -496,8 +496,9 @@ object Ai {
         call.respondRedirect("/resources/ai.html?share=" + URLEncoder.encode(token, "UTF-8"))
     }
 
-    // 完整分享地址（局域网内可直接点开）
-    private fun shareUrl(token: String): String = "http://" + serverIp + "/s/" + token
+    // 完整分享地址（局域网内可直接点开）：只有协议跟着当前请求走，主机名固定用 serverIp，
+    // 否则从 localhost / 域名进来时分享出去的链接换台设备打不开。
+    private fun shareUrl(call: ApplicationCall, token: String): String = call.serverBaseUrl() + "/s/" + token
 
     // 工具定义：get_time（服务器当前时间）、get_location（本机出口 IP 城市定位）、get_weather（彩云天气，紧凑文本）
     private val tools = buildJsonArray {

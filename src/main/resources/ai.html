@@ -7,6 +7,8 @@
     <link rel="stylesheet" href="/resources/lib/theme.css">
     <script src="/resources/lib/theme.js"></script>
     <script src="/resources/lib/server-guard.js"></script>
+    <script src="/resources/config.js"></script>
+    <script src="/resources/lib/server-url.js"></script>
     <link rel="stylesheet" href="/resources/lib/katex/katex.min.css">
     <link rel="stylesheet" href="/resources/lib/lightbox.css">
     <script src="/resources/lib/katex/katex.min.js"></script>
@@ -1155,7 +1157,9 @@
                     return r.json();
                 })
                 .then(function (data) {
-                    const url = data.url || (location.origin + '/s/' + data.token);
+                    // 服务端会直接回 url（它用 SERVER_IP 拼）；这里的兜底也一样，
+                    // 不用 location.origin —— 从 localhost/域名进来时那个链接换台设备打不开
+                    const url = data.url || ServerUrl.url('/s/' + data.token);
                     window.prompt('只读分享链接（任何人拿到都能查看，撤销后失效）：', url);
                     debugLogWrite('log', '[shareConversation] 已生成', url);
                 })

@@ -8,6 +8,7 @@
     <script src="/resources/lib/theme.js"></script>
     <script src="/resources/lib/server-guard.js"></script>
     <script src="/resources/config.js"></script>
+    <script src="/resources/lib/server-url.js"></script>
     <link rel="stylesheet" href="/resources/lib/katex/katex.min.css">
     <script src="/resources/lib/idb-store.js"></script>
     <script src="/resources/lib/cytoscape/cytoscape.min.js"></script>
@@ -112,6 +113,25 @@
         #connDot.ok { background: var(--green); }
         #connDot.wait { background: #e8a33d; }
         #connDot.down { background: var(--danger); }
+
+        /* 离线提示条：断网时顶栏下面挂一条，说明"看的是缓存、只能新建" */
+        #offlineBar {
+            display: none; align-items: center;
+            padding: 7px 18px; font-size: 12.5px;
+            background: rgba(232, 163, 61, .14);
+            border-bottom: 1px solid var(--border);
+            color: var(--text);
+        }
+        #offlineBar.on { display: flex; }
+        #offlineBar .hint { color: var(--muted); }
+        #offlineBar .spacer { margin-left: auto; }
+        #offlineBar button {
+            color: var(--accent); background: none; border: 1px solid var(--border);
+            border-radius: 6px; padding: 3px 9px; font-size: 12px; cursor: pointer;
+            font-family: inherit;
+        }
+        #offlineBar button:hover { border-color: var(--accent); }
+        #offlineBar button[disabled] { opacity: .5; cursor: default; }
 
         /* ===== 视图切换 ===== */
         .tabs { display: flex; padding: 0 18px; background: var(--card); border-bottom: 1px solid var(--border); }
@@ -483,6 +503,14 @@
     <a href="/chat">💬 聊天</a>
 </div>
 
+<!-- 离线提示：只在断网或有待同步条目时出现 -->
+<div id="offlineBar">
+    <span id="offlineText">当前离线</span>
+    <span class="hint" id="offlineHint"></span>
+    <span class="spacer"></span>
+    <button id="offlineSync" style="display:none">立即同步</button>
+</div>
+
 <div class="tabs">
     <button class="tab" data-view="graph">网络</button>
     <button class="tab" data-view="list">搜索</button>
@@ -847,7 +875,10 @@
         bodies: {},       // id -> {version, body}，详情/编辑用的正文缓存
         detailCam: null,  // 进详情前的图谱视角 {zoom,x,y}，退出时还原
         myNew: {},        // id -> true，我在这一轮里刚新建的节点（决定它摆在哪）
-        booted: false
+        booted: false,
+        sw: null,         // Service Worker 注册结果（没有离线能力时为 null）
+        outbox: 0,        // SW 报回来的待同步条目数
+        swFlushed: false  // 是否观察到过队列从有到无（用来触发一次重新拉取）
     };
 
     var MAX_TAGS = 12, MAX_TAG_LEN = 24, MAX_TITLE = 120, MAX_BODY = 20000;
@@ -937,6 +968,13 @@
     }
 
     // ===== 网络请求 =====
+    /**
+     * 唯一的请求入口。
+     *
+     * 断网时 SW 只放行 `POST /api/knowledge/node`（新建，进队列），其余写操作会
+     * **直接网络失败**。这里统一兜一层：网络层异常（TypeError: Failed to fetch）
+     * 翻成一条人话，并且不吞掉 —— 调用方照旧走 `.catch`，只是拿到的 message 有意义。
+     */
     function api(method, path, body, headers) {
         var opt = { method: method, headers: { 'Accept': 'application/json' } };
         if (body !== undefined) {
@@ -944,11 +982,22 @@
             opt.body = JSON.stringify(body);
         }
         if (headers) for (var k in headers) opt.headers[k] = headers[k];
-        return fetch(path, opt).then(function (resp) {
+        return fetch(path, opt).catch(function (e) {
+            // 到这儿说明请求根本没发出去（SW 没拦、或 SW 自己也失败了）
+            var err = new Error(navigator.onLine
+                ? ('网络请求失败：' + (e && e.message ? e.message : '未知错误'))
+                : '当前离线，这个操作需要联网（离线只能新建知识点）');
+            err.offline = !navigator.onLine;
+            throw err;
+        }).then(function (resp) {
             return resp.json().catch(function () { return {}; }).then(function (data) {
                 data = data || {};
                 data.__status = resp.status;
                 data.__ok = resp.ok;
+                // SW 断网且无缓存时回 503 + offline:true；SW 入队时回 202 + queued:true。
+                // 这两个标记让调用方能区分"服务端拒绝"和"根本没发出去"。
+                if (data.offline) data.__offline = true;
+                if (data.queued) data.__queued = true;
                 return data;
             });
         });
@@ -1429,7 +1478,11 @@
 
     function pull(since) {
         return api('GET', '/api/knowledge/graph?since=' + (since || 0)).then(function (data) {
-            if (!data.__ok) throw new Error(data.error || '同步失败');
+            if (!data.__ok) {
+                // 断网且 SW 里没有这份快照：明确说"没缓存"，别让用户以为服务端出错
+                if (data.__offline) throw new Error('当前离线，本地没有缓存内容');
+                throw new Error(data.error || '同步失败');
+            }
             applySnapshot(data);
             return data;
         });
@@ -1481,9 +1534,9 @@
     function connect() {
         clearTimeout(S.wsTimer);
         connState('wait');
-        var proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        // 本服务没有 TLS 终结，实际恒为 ws；写成跟着协议走只是为了将来反代加了 https 不用改
-        var url = proto + '//' + location.host + '/api/knowledge/ws';
+        // 主机名用 SERVER_IP（见 lib/server-url.js），协议跟着页面走（https → wss），
+        // 否则 https 页面上拼 ws:// 会被浏览器当混合内容拦掉
+        var url = ServerUrl.ws('/api/knowledge/ws');
         var ws;
         try { ws = new WebSocket(url); } catch (e) { scheduleReconnect(); return; }
         S.ws = ws;
@@ -2692,6 +2745,15 @@
             api('POST', '/api/knowledge/node', form, { 'Idempotency-Key': S.editIdemKey })
                 .then(function (data) {
                     done();
+                    // 202 + queued：断网时 SW 把它存进待同步队列了。
+                    // 服务端还没收下，所以**不能**当成已创建塞进 S.nodes —— 那会得到一个
+                    // 刷新就消失的假节点。收起编辑器、提示一句、等联网重放后再同步。
+                    if (data.queued) {
+                        closeEditor(false);
+                        requestOutboxCount();
+                        toast('已存入待同步队列，联网后自动提交');
+                        return;
+                    }
                     if (!data.__ok) { toast(data.error || '保存失败', true); return; }
                     S.nodes[data.node.id] = data.node;
                     // 先记上「这是我刚建的」、并且此刻的视角：renderGraph 会据此把它摆在屏幕中心
@@ -2874,6 +2936,10 @@
         var narrow = window.matchMedia && window.matchMedia('(max-width: 720px)').matches;
         setView(narrow ? 'list' : 'graph');
 
+        // 离线能力与当前网络状态先画出来，别等数据回来才提示
+        registerSW();
+        refreshOfflineBar();
+
         Promise.all([
             api('GET', '/api/knowledge/whoami'),
             IdbStore.soon(loadLayout(), 250)
@@ -2900,7 +2966,12 @@
             connect();
         }).catch(function (e) {
             console.error(e);
-            toast('加载失败：' + e.message, true);
+            // 离线且没有本地快照时，说清楚是"没缓存"而不是"服务器坏了"
+            if (!navigator.onLine) {
+                toast('离线，且本地还没有内容缓存；联网打开一次即可离线阅读', true);
+            } else {
+                toast('加载失败：' + e.message, true);
+            }
         });
     }
 
@@ -3050,8 +3121,117 @@
         if (document.visibilityState !== 'visible') return;
         wakeCheck();
         if (S.booted) resyncSoon();
+        refreshOfflineBar();
     });
-    window.addEventListener('online', wakeCheck);
+    window.addEventListener('online', function () {
+        wakeCheck();
+        refreshOfflineBar();
+        // 网络回来就催一次重放：Background Sync 不一定立刻被调度，
+        // 主动发消息能让待同步的条目马上发出去
+        if (S.sw && navigator.onLine) flushOutbox();
+    });
+    window.addEventListener('offline', function () {
+        refreshOfflineBar();
+    });
+
+    // ===== Service Worker（离线可读）=====
+    //
+    // 只在安全上下文注册：https 或 localhost。从 http://192.168.x.x 进来时
+    // navigator.serviceWorker 是 undefined —— 这是浏览器的硬约束，不是这里漏了判断。
+    // 那种情况下页面照常在线使用，只是没有离线能力。
+    var SW_URL = '/resources/knowledge-sw.js';
+    // 作用域必须显式给：脚本在 /resources/ 下，默认作用域是整个 /resources/，
+    // 会把聊天/相册/视频页一起接管。窄作用域见 module/Knowledge.kt 的 SW_SCOPE。
+    var SW_SCOPE = '/resources/knowledge';
+
+    function swSupported() {
+        return 'serviceWorker' in navigator && window.isSecureContext === true;
+    }
+
+    function registerSW() {
+        if (!swSupported()) return;
+        navigator.serviceWorker.register(SW_URL, { scope: SW_SCOPE }).then(function (reg) {
+            S.sw = reg;
+            // 装好之后把队列长度同步给界面
+            setTimeout(function () { requestOutboxCount(); }, 600);
+            return navigator.serviceWorker.ready;
+        }).then(function (reg) {
+            S.sw = reg;
+            requestOutboxCount();
+            // 每次打开页面都试着重放一次：服务器重启、换网络这类情况不会触发
+            // 浏览器的 online 事件（网络本身一直是通的），不主动催就永远卡在队里
+            if (navigator.onLine) flushOutbox();
+        }).catch(function (e) {
+            // 注册失败不影响在线使用，只是没有离线能力
+            console.warn('[knowledge] Service Worker 注册失败：', e);
+        });
+    }
+
+    /** 向 SW 要一次队列长度（SW 会 postMessage 回来） */
+    function requestOutboxCount() {
+        if (!navigator.serviceWorker || !navigator.serviceWorker.controller) return;
+        navigator.serviceWorker.controller.postMessage({ type: 'outbox-count' });
+    }
+
+    /** 催 SW 立刻重放待同步队列 */
+    function flushOutbox() {
+        if (!navigator.serviceWorker || !navigator.serviceWorker.controller) return;
+        navigator.serviceWorker.controller.postMessage({ type: 'flush' });
+    }
+
+    // SW 回报队列长度
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.addEventListener('message', function (ev) {
+            var d = ev.data || {};
+            if (d.type === 'outbox' && typeof d.count === 'number') {
+                S.outbox = d.count;
+                refreshOfflineBar();
+                // 队列刚清空：说明重放成功了，把内容拉回来
+                if (d.count === 0 && S.swFlushed) {
+                    S.swFlushed = false;
+                    if (S.booted) resyncSoon();
+                }
+                if (d.count > 0) S.swFlushed = true;
+            }
+        });
+    }
+
+    /**
+     * 离线提示条。
+     *
+     * 三种情况要显示：① 断网；② 有待同步条目；③ 两者都有。
+     * 断网时明确写出"只能新建"—— 编辑/删除/连线/标签在离线时是直接失败的，
+     * 不提前说清楚，用户会以为是 bug。
+     */
+    function refreshOfflineBar() {
+        var bar = $('offlineBar');
+        if (!bar) return;
+        var off = !navigator.onLine;
+        var pending = S.outbox > 0;
+        if (!off && !pending) { bar.className = ''; return; }
+
+        var text = off ? '当前离线' : '有待同步的内容';
+        var hint = off
+            ? '（看的是本地缓存；离线时只能新建，编辑/删除要等联网）'
+            : '';
+        if (pending) {
+            hint = '· ' + S.outbox + ' 条待同步' + (off ? '' : '，联网后会自动提交');
+        }
+        $('offlineText').textContent = text;
+        $('offlineHint').textContent = hint;
+
+        var btn = $('offlineSync');
+        // 断网时点"立即同步"没有意义
+        btn.style.display = pending && !off ? '' : 'none';
+        bar.className = 'on';
+    }
+
+    $('offlineSync').onclick = function () {
+        this.disabled = true;
+        var self = this;
+        flushOutbox();
+        setTimeout(function () { self.disabled = false; requestOutboxCount(); }, 1200);
+    };
 
     // 主题切换要把图重画一遍：cytoscape 的样式里存的是具体色值，不跟着 CSS 变量走
     if (window.Theme && Theme.onChange) {
