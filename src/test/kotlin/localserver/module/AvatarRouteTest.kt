@@ -9,8 +9,10 @@ import localserver.utils.Util
 import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.application.install
@@ -323,5 +325,29 @@ class AvatarRouteTest {
         // 而 /avatars 也不再列出它（否则前端会拿到一个 404 的 img src）
         val body = json.parseToJsonElement(client.get("/avatars").bodyAsText()).jsonObject
         assertTrue(body["items"]!!.jsonObject.isEmpty())
+    }
+
+    @Test
+    fun `avatar file endpoint returns my own picture bytes`() = withApp { client ->
+        AvatarStore.set("tester", pngName)
+        val resp = client.get("/avatar")
+        assertEquals(HttpStatusCode.OK, resp.status)
+        assertTrue(resp.bodyAsBytes().contentEquals(pngBytes), "必须原样回图片字节")
+        assertEquals(ContentType.Image.PNG, resp.contentType())
+        // URL 不随内容变化（换头像还是这个地址），所以只能短缓存
+        assertEquals("public, max-age=60", resp.headers[HttpHeaders.CacheControl])
+    }
+
+    @Test
+    fun `avatar file endpoint answers 404 without an avatar`() = withApp { client ->
+        // 没设置过
+        assertEquals(HttpStatusCode.NotFound, client.get("/avatar").status)
+        // 别人的头像不算我的
+        AvatarStore.set("alice", aliceDir.listFiles()!!.first().name)
+        assertEquals(HttpStatusCode.NotFound, client.get("/avatar").status)
+        // 设置了但图被删了
+        AvatarStore.set("tester", pngName)
+        File(testerDir, pngName).delete()
+        assertEquals(HttpStatusCode.NotFound, client.get("/avatar").status)
     }
 }

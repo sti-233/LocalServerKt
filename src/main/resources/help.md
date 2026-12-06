@@ -20,6 +20,7 @@
 | `/deletePicture`（POST） | auth | 删除我的**表情包**：JSON `{"name":"<sha256>.<ext>"}` → 只删 `cache/picture/<当前 IP 的用户名>/` 里的那一份（同一内容别人也存过则互不影响）；名字不合法 400、文件不存在 404；返回 `{ok,name,user}`，删失败时带 `error`。聊天页「缓存图片」面板的「删除」用 |
 | `/members` | auth | `{me, names}`：`names` 是全部已登记用户名（排序去重），供聊天页 @ 补全与 `@名字` 高亮。**只回名字不回 IP** |
 | `/avatars` | auth | `{me, items}`：`me` 是当前 IP 的用户名，`items` 是全站「用户名 → 图片地址」表，供聊天页按 `msg.name` 配头像 |
+| `/avatar` | auth | 直接回**我自己**头像的图片字节（用户名按源地址推导，与 `/setAvatar` 同一套）：`Content-Type` 是图片本身，`Cache-Control: public, max-age=60`；未设置头像 / 图已被删 / 记录损坏一律 404。服务端不合成默认首字头像，回退由调用方自己画 |
 | `/setAvatar`（POST） | auth | JSON `{"name":"<sha256>.<ext>"}`：把图库里的某张图设为头像（**只存引用不复制字节**）；名字不合法 400，图不在自己目录里 404；**GIF 不受支持**，`.gif` 一律 400 并在错误信息里点明原因（名字合法、图也在库里，只是头像位太小，动图看不清还白解码）；返回 `{ok,user,ref}` |
 | `/deleteAvatar`（POST） | auth | 恢复默认头像（首字 + 按名字取色），返回 `{ok,user}` |
 | `/migrateImages` | control | 聊天记录图片消息迁移（`ImageB64:` → `ImageRef:`） |

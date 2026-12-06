@@ -149,6 +149,7 @@ object Chat {
         savePicture()
         deletePicture()
         avatars()
+        avatarFile()
         setAvatar()
         deleteAvatar()
         members()
@@ -517,6 +518,26 @@ object Chat {
                 }.toString(),
                 contentType = ContentType.Application.Json
             )
+        }
+    }
+
+    // 我的头像文件：GET /avatar → 直接回当前 IP 对应用户头像的图片字节。
+    // 用户名只从源地址推导、不接受参数 —— 写头像（/setAvatar）也是同一套推导，
+    // 两边必须一致，否则自己设的图自己取不到。
+    // 未设置头像、图已被删、记录损坏都回 404 —— 服务端不生成图片，默认首字头像由调用方自己画。
+    private fun Route.avatarFile() = authenticate("auth") {
+        get("/avatar") {
+            val user = PictureStore.userOf(call.request.local.remoteAddress)
+            val ref = AvatarStore.get(user)
+            val file = ref?.let { PictureStore.find(it.substringAfterLast('/')) }
+            if (file == null) {
+                call.respondText("avatar not found", status = HttpStatusCode.NotFound)
+                return@get
+            }
+            // 换头像后 URL 不变（不像 /img 是内容寻址），故不能给 immutable，只短缓存
+            call.response.header(HttpHeaders.CacheControl, "public, max-age=60")
+            call.response.header("X-Content-Type-Options", "nosniff")
+            call.respondFile(file)
         }
     }
 
