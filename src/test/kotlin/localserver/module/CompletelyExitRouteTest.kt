@@ -135,16 +135,40 @@ class CompletelyExitRouteTest {
         // 与 lib/server-url.js 同一条硬规矩：主机名只能取 config.js 的 SERVER_IP。
         // 用 location.hostname 拼出来的复活地址，从 localhost/域名进来时换台设备就打不开 ——
         // 而这条链接偏偏是停服后唯一的救命稻草，拼错等于服务再也回不来。
-        val html = javaClass.classLoader.getResourceAsStream("control.html")!!.use {
+        for (page in listOf("control.html", "browser.html")) {
+            val html = javaClass.classLoader.getResourceAsStream(page)!!.use {
+                it.readBytes().toString(Charsets.UTF_8)
+            }
+            val code = html.lines()
+                .filterNot { l -> l.trimStart().startsWith("//") || l.trimStart().startsWith("*") || l.trimStart().startsWith("/*") }
+                .joinToString("\n")
+
+            assertTrue(code.contains("SERVER_REVIVE_PORT"), "$page 的复活链接应当用 SERVER_REVIVE_PORT")
+            assertTrue(code.contains("/revive"), "$page 的复活链接应当指向 /revive")
+            assertTrue(!code.contains("location.hostname"), "$page 不许用 location.hostname 拼复活地址")
+            assertTrue(!code.contains("location.origin"), "$page 不许用 location.origin 拼复活地址")
+        }
+    }
+
+    @Test
+    fun `browser page stops the server without asking for confirmation`() {
+        // 用户明确要求：跳转页的「完全停止」**点了就停**，不弹确认框。
+        // 这条守着别又被人"顺手加个 confirm"——那会让这个按钮按了没反应。
+        val html = javaClass.classLoader.getResourceAsStream("browser.html")!!.use {
             it.readBytes().toString(Charsets.UTF_8)
         }
         val code = html.lines()
             .filterNot { l -> l.trimStart().startsWith("//") || l.trimStart().startsWith("*") || l.trimStart().startsWith("/*") }
             .joinToString("\n")
 
-        assertTrue(code.contains("SERVER_REVIVE_PORT"), "复活链接应当用 config.js 下发的 SERVER_REVIVE_PORT")
-        assertTrue(code.contains("/revive"), "复活链接应当指向 /revive")
-        assertTrue(!code.contains("location.hostname"), "不许用 location.hostname 拼复活地址")
-        assertTrue(!code.contains("location.origin"), "不许用 location.origin 拼复活地址")
+        assertTrue(code.contains("id=\"exitBtn\""), "跳转页缺少「完全停止」按钮")
+        assertTrue(code.contains("data-control"), "按钮应当只对 control 可见")
+        assertTrue(code.contains("fetch('/completelyExit'"), "按钮应当直接打 /completelyExit")
+
+        // 只看自己写的那段（extract 到函数结尾）：页面里 prompt() 还用于其它地方，
+        // 全文件搜关键词会误判。
+        val body = code.substringAfter("function exitServer()")
+        assertTrue(!body.contains("confirm("), "点了就该停，不该弹确认框")
+        assertTrue(!body.contains("prompt("), "点了就该停，不该弹输入框")
     }
 }

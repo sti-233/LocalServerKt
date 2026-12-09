@@ -84,6 +84,20 @@
         }
         #offlineBar button:hover { border-color: var(--accent); }
         #offlineBar button[disabled] { opacity: .5; cursor: default; }
+        /* 停服结果条：停完（或停失败）后要说清"你停了它"和"去哪复活" */
+        #exitResult {
+            display: none; margin-bottom: 14px; padding: 8px 12px;
+            font-size: 12.5px; border-radius: 8px;
+            background: var(--danger-soft);
+            border: 1px solid var(--danger-border);
+            color: var(--text);
+        }
+        #exitResult.on { display: block; }
+        #exitResult a { color: var(--accent); word-break: break-all; }
+        /* 停服按钮做成危险色：它不可撤销（只能靠旁路端口复活） */
+        button.ghost.danger { color: var(--danger); }
+        button.ghost.danger:hover { background: var(--danger-soft); }
+        button.ghost[disabled] { opacity: .45; cursor: not-allowed; }
     </style>
     <script>
         // 站内跳转一律用 /config.js 下发的 SERVER_IP（见 lib/server-url.js），只有协议跟着页面走：
@@ -213,6 +227,21 @@
             if (bar) bar.className = off ? 'on' : '';
 
             document.querySelectorAll('button.ghost').forEach(function (b) {
+                // 停服按钮自己管自己的可用状态：data-busy = 请求在飞，data-stopped = 已经停掉了。
+                // 不能让下面那条通用规则把它又点亮（那会让人以为还能再停一次，点了只会得到连接错误）。
+                if (b.hasAttribute('data-busy') || b.hasAttribute('data-stopped')) {
+                    b.classList.add('off');
+                    b.disabled = true;
+                    // 服务器又活了（多半是另一台设备点了 /revive）：恢复按钮，才能再停一次
+                    if (!off && !b.hasAttribute('data-busy')) {
+                        b.removeAttribute('data-stopped');
+                        b.classList.remove('off');
+                        b.disabled = false;
+                        b.textContent = '完全停止';
+                    }
+                    return;
+                }
+
                 var oc = b.getAttribute('data-online-onclick') || b.getAttribute('onclick') || '';
                 var m = oc.match(/ServerUrl\.url\('([^']+)'\)/);
                 var fallback = m ? OFFLINE_OK[m[1]] : null;
@@ -285,6 +314,96 @@
         document.addEventListener('visibilitychange', function () {
             if (document.visibilityState === 'visible') refresh();
         });
+
+        // ===== 完全停止服务 =====
+        //
+        // 按钮就在这一页上、**点了就停**，不做二次确认（用户要求）。
+        // 停的是 Ktor 主引擎：80/1145 的监听会真的关闭，之后刷新本页就是
+        // ERR_CONNECTION_REFUSED —— 所以停完必须把复活地址留在页面上，那是唯一还能回来的路。
+        // 复活入口在旁路端口（见 utils/ServerPower.kt），主机名照旧只取 SERVER_IP。
+        function reviveUrl() {
+            var ip = (typeof SERVER_IP !== 'undefined') ? SERVER_IP : '';
+            var port = (typeof SERVER_REVIVE_PORT !== 'undefined') ? SERVER_REVIVE_PORT : 11451;
+            if (!ip) return '';
+            return 'http://' + ip + ':' + port + '/revive?p=114514';
+        }
+
+        /**
+         * 停完（或停失败）后把结果顶到页面上。
+         *
+         * 不复用离线提示条：那条是"探测到连不上"的状态指示，而这里要说的是
+         * "是你自己把它停了"以及去哪复活 —— 两者混在一起会让人以为是故障。
+         */
+        function showExitResult(title, url) {
+            var box = document.getElementById('exitResult');
+            if (!box) return;
+            box.textContent = '';
+            var head = document.createElement('div');
+            head.textContent = title;
+            box.appendChild(head);
+            if (url) {
+                var line = document.createElement('div');
+                line.style.marginTop = '6px';
+                var a = document.createElement('a');
+                a.href = url;
+                a.textContent = url;
+                line.appendChild(a);
+                box.appendChild(line);
+            }
+            box.className = 'on';
+        }
+
+        function exitServer() {
+            var btn = document.getElementById('exitBtn');
+            if (btn) {
+                // data-busy：请求在飞，别让 refreshOffline 按"在线可用"把它点亮
+                btn.setAttribute('data-busy', '1');
+                btn.disabled = true;
+                btn.textContent = '停止中…';
+            }
+
+            // 先记下复活地址：成功之后主端口就没了，再想去拼就得靠已经加载好的 config.js
+            var url = reviveUrl();
+            fetch('/completelyExit', { cache: 'no-store' })
+                .then(function (r) {
+                    return r.text().then(function (t) { return { ok: r.ok, status: r.status, text: (t || '').trim() }; });
+                })
+                .then(function (res) {
+                    if (!res.ok) {
+                        // 503 = 旁路端口没起来，服务器**拒绝**停（否则再也回不来）。
+                        // 把服务器给的原因原样显示，别自己编一套。
+                        showExitResult(res.text || ('停止失败：HTTP 状态 ' + (res.status || '?')));
+                        if (btn) {
+                            btn.removeAttribute('data-busy');
+                            btn.disabled = false;
+                            btn.textContent = '完全停止';
+                        }
+                        return;
+                    }
+                    markStopped(btn);
+                    showExitResult('服务已完全停止。用下面的地址复活：', url);
+                })
+                .catch(function () {
+                    // 响应还没读完连接就断了 = 引擎已经停掉，这是预期的成功结果，不是失败
+                    markStopped(btn);
+                    showExitResult('服务已完全停止。用下面的地址复活：', url);
+                });
+        }
+
+        /**
+         * 停成功后的按钮状态：一直灰着显示「已停止」。
+         *
+         * 只留 data-stopped、撤掉 data-busy —— refreshOffline 靠"有 data-busy 就不恢复"
+         * 区分"请求还在飞"与"已经停完"，两个都留着的话按钮永远回不来。
+         */
+        function markStopped(btn) {
+            if (!btn) return;
+            btn.removeAttribute('data-busy');
+            btn.setAttribute('data-stopped', '1');
+            btn.disabled = true;
+            btn.textContent = '已停止';
+        }
+
         if (document.readyState === 'loading') {
             document.addEventListener('DOMContentLoaded', function () {
                 bindRetry();
@@ -304,6 +423,7 @@
             <span class="hint" id="offlineHint">只能打开已缓存的页面（知识页）；其余需要联网</span>
             <button id="offlineRetry" type="button">重试</button>
         </div>
+        <div id="exitResult"></div>
         <div class="row">
             <input id="inp" type="text" placeholder="输入地址">
             <button onclick="go()">Go</button>
@@ -324,6 +444,9 @@
             <button class="ghost" data-control onclick="location.href = ServerUrl.url('/file')">file</button>
         </div>
         <div class="links">
+            <!-- 完全停服：点了就停，不询问（复活入口在旁路端口，停完地址会留在页面顶部）。
+                 放在这一排的最前面：.links 是横向滚动的，排到最右边会被挤出可视区。 -->
+            <button class="ghost danger" id="exitBtn" data-control onclick="exitServer()">完全停止</button>
             <button class="ghost" onclick="location.href = 'http://192.168.125.1'">ap</button>
             <button class="ghost" data-control onclick="location.href = ServerUrl.url('/vnc')">vnc</button>
             <button class="ghost" data-control onclick="location.href = ServerUrl.url('/help')">help</button>
