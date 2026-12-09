@@ -10,8 +10,11 @@ import localserver.store.ReportStore
 import localserver.types.User
 import localserver.utils.ControlIp
 import localserver.utils.Logger
+import localserver.utils.Ports
+import localserver.utils.ServerPower
 import localserver.utils.Time
 import localserver.utils.Timetable
+import localserver.utils.Tls
 import localserver.utils.Util
 import localserver.utils.VideoGate
 
@@ -324,6 +327,42 @@ object Control {
             } else {
                 call.respondText("Server already stopped")
             }
+        }
+
+        /**
+         * 完全停服：不是把 `Control.state` 置 false（那只是拦住普通用户的鉴权层），
+         * 而是**真的把 Ktor 引擎停掉** —— 80 与 1145 的监听套接字一起关闭，浏览器拿到
+         * `ERR_CONNECTION_REFUSED`，control 用户也进不来。
+         *
+         * 复活入口在旁路端口上：`http://<本机IP>:${Ports.revive()}/revive`（见 [ServerPower]）。
+         * 旁路端口没起来时拒绝执行，免得按一下就再也回不来。
+         */
+        get("/completelyExit") {
+            if (!ServerPower.reviveAvailable) {
+                return@get call.respondText(
+                    status = HttpStatusCode.ServiceUnavailable,
+                    text = "拒绝完全停服：旁路端口 ${Ports.revive()} 没起来，" +
+                        "停了就没人能复活了。检查该端口是否被占用，详见 logs.txt。"
+                )
+            }
+            if (!ServerPower.shutdown()) {
+                return@get call.respondText("服务器已经在停止或已完全停止")
+            }
+            // 响应必须比引擎先走完：shutdown() 只起线程，真正 stop 在 stopDelayMs 之后
+            call.respondText(
+                "服务器将完全停止（${Ports.http()}/${Tls.port()} 端口会关闭，客户端会看到连接被拒绝）。\n" +
+                    "恢复：http://${serverIp}:${Ports.revive()}/revive"
+            )
+        }
+
+        // 主端口上的 /revive 只给指路：完全停服后这个端口根本不存在，
+        // 真正的复活入口在旁路端口（见 ServerPower.reviveRoute）。有人把地址记成
+        // http://ip/revive 时，至少要告诉他去哪点，而不是回一个 404。
+        get("/revive") {
+            call.respondText(
+                "复活接口在旁路端口：http://${serverIp}:${Ports.revive()}/revive\n" +
+                    "主服务在跑时不需要复活；完全停服后请用上面这个地址。"
+            )
         }
 
         // 手动开关视频模块，**只到下次上下课切换为止**

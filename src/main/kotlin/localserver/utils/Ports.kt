@@ -10,9 +10,20 @@ object Ports {
     const val DEFAULT_HTTP = 80
     const val DEFAULT_HTTPS = 1145
 
+    /**
+     * 旁路端口：主服务被 `/completelyExit` 完全停掉后，唯一还活着的东西，
+     * 只认 `/revive`（见 [ServerPower]）。
+     *
+     * 它必须与 80/1145 **分开且永远在听**：停服时那两处真的不再 accept，
+     * 拿它们当复活入口等于复活不了自己。
+     */
+    const val DEFAULT_REVIVE = 11451
+
     fun http(): Int = resolve("localserver.httpPort", "LOCALSERVER_HTTP_PORT", DEFAULT_HTTP)
 
     fun https(): Int = resolve("localserver.httpsPort", "LOCALSERVER_HTTPS_PORT", DEFAULT_HTTPS)
+
+    fun revive(): Int = resolve("localserver.revivePort", "LOCALSERVER_REVIVE_PORT", DEFAULT_REVIVE)
 
     /** 先看系统属性，再看环境变量；解析不出或越界就回默认值 */
     private fun resolve(prop: String, env: String, fallback: Int): Int {

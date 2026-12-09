@@ -84,6 +84,9 @@ object Network {
             append("const SERVER_SCHEME = \"").append(scheme).append("\";\n")
             append("const SERVER_HTTPS_PORT = ").append(Ports.https()).append(";\n")
             append("const SERVER_HTTP_PORT = ").append(Ports.http()).append(";\n")
+            // 旁路端口：完全停服后主端口全关，只剩这一个还认 /revive（见 utils/ServerPower.kt）。
+            // 控制面板要把"停服后去哪里点复活"显出来，所以端口得让前端知道。
+            append("const SERVER_REVIVE_PORT = ").append(Ports.revive()).append(";\n")
             append("const VNC_URL = \"http://\" + SERVER_IP + \":5901\"; // VNC 查看器地址\n")
         }
         // no-store：地址会变，别让浏览器把旧 IP 缓存下来

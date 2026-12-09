@@ -113,7 +113,10 @@ control 用户可以临时禁言某人（`/control` 面板的「禁言」卡片�
 | `/log` | — | 最近日志文本 |
 | `/userList` | — | 用户列表 JSON |
 | `/start`、`/exit` | control | 切换 `Control.state`（只影响 auth 放行逻辑，不停服）；`/exit` 后普通用户的页面每 20 秒轮询 `/serverStatus`，看到关服就自动跳到 `/block`，control 用户不受影响 |
-| `/serverStatus` | — | 服务器开关状态 `{"up":true\|false}`（`no-store`，永远可达）。全站页面靠它感知 `/exit`，control 用户恒回 `true`（否则会被自己踢出控制面板） |
+| `/completelyExit` | control | **真的停服**：关掉 80 与 HTTPS 端口的监听（`Control.state` 只拦普通用户，这个连 control 一起停），客户端拿到 `ERR_CONNECTION_REFUSED`。复活入口只剩旁路端口 `http://<本机IP>:11451/revive` |
+| `/revive` | 地址/口令 | 在**旁路端口 11451** 上（不在 80/1145），把完全停掉的主服务重新拉起。只认 control 白名单 IP 或 `?p=114514`；主服务在跑时回"本来就在运行" |
+| `/status` | — | 旁路端口上的电源状态：`running` / `stopping` / `down`（`/revive` 的同门诊断口） |
+| `/serverStatus` | — | 服务器开关状态 `{"up":true\|false}`（`no-store`，永远可达）。全站页面靠它感知 `/exit`，control 用户恒回 `true`（否则会被自己踢出控制面板）。**注意它探不到 `/completelyExit`** —— 那时整个端口都没了，只能用旁路端口的 `/status` |
 | `/block` | — | 关服后普通用户被跳转到的提示页 |
 | `/openVideo`、`/closeVideo` | control | 手动打开 / 手动关闭视频模块（**手动状态优先于课表**，非正课也能关；只到下次上下课切换为止） |
 | `/autoVideo` | control | 清掉手动覆盖，回到跟随课表判定 |

@@ -226,6 +226,24 @@
             </div>
         </section>
 
+        <!-- 完全停服 -->
+        <section class="card">
+            <h2>完全停服</h2>
+            <p class="hint">
+                上面的「停止」只是把 <code>Control.state</code> 置 false（拦住普通用户，但你自己还进得来）。
+                这个按钮是<b>真的把服务停掉</b>：80 与 HTTPS 端口的监听会关闭，<b>连 control 用户也进不去</b>，
+                浏览器会直接报连接被拒绝（<code>ERR_CONNECTION_REFUSED</code>）。
+                <br>
+                停掉之后主端口全是死的，复活入口在<b>旁路端口</b>
+                <code id="reviveUrl">:11451/revive</code>
+                —— 点按钮时会先把复活地址复制到剪贴板，停服后带着它去浏览器里打开即可恢复。
+            </p>
+            <div class="row">
+                <button class="btn danger" onclick="completelyExit()">完全停止服务（需旁路端口复活）</button>
+                <button class="btn" onclick="showReviveLink()">只显示复活链接</button>
+            </div>
+        </section>
+
         <!-- 视频 + 小游戏（同一份开关） -->
         <section class="card">
             <h2>视频 / 小游戏</h2>
@@ -623,6 +641,72 @@
             muteCall('action=unmute&name=' + encodeURIComponent(name), '已解除禁言');
         }
 
+        // 复活链接必须指向**旁路端口**：主端口停服后全是拒绝连接，只有这个还活着。
+        // 主机名一律取 config.js 下发的 SERVER_IP（与 server-url.js 同一条硬规矩：
+        // 不许用 location.hostname 拼 —— 从 localhost/域名进来时拼出来的链接换台设备就打不开）。
+        // 带上 ?p= 口令：换台设备（不在 control 白名单前缀里）也能复活。
+        function reviveUrl() {
+            var ip = (typeof SERVER_IP !== 'undefined') ? SERVER_IP : '';
+            var port = (typeof SERVER_REVIVE_PORT !== 'undefined') ? SERVER_REVIVE_PORT : 11451;
+            if (!ip) return '';   // config.js 没加载成功就没法拼地址，由调用方提示
+            return 'http://' + ip + ':' + port + '/revive?p=114514';
+        }
+
+        function showReviveLink() {
+            var url = reviveUrl();
+            if (!url) { toast('/resources/config.js 没加载成功，拼不出复活地址', true); return; }
+            // 主端口停掉后这个页面自己就打不开了，所以链接必须能一键复制走
+            window.prompt('停服后用这个地址复活（先复制走再停）：', url);
+        }
+
+        // 完全停服：真的关掉 80/HTTPS 的监听，连自己都进不来。
+        // 先把复活链接糊到用户眼前 —— 点了之后这个页面几秒内就会失联，没别的机会再告诉他。
+        function completelyExit() {
+            var url = reviveUrl();
+            if (!url) { toast('/resources/config.js 没加载成功，拼不出复活地址，为安全起见不停服', true); return; }
+            if (!confirm('确定要【完全停止】服务？\n\n'
+                + '· 80 / HTTPS 端口会真的关闭，所有人都进不来（包括 control）\n'
+                + '· 浏览器会显示 ERR_CONNECTION_REFUSED\n\n'
+                + '复活地址：\n' + url + '\n\n这个地址会先复制到剪贴板。')) return;
+            copyText(url);
+            // 不走 act()：它成功后会立刻 refresh()，而那时服务正在关停，
+            // 面板只会弹出一个「请求失败」，把"已停止"的正经提示盖掉。
+            fetch('/completelyExit', { cache: 'no-store' })
+                .then(function (r) {
+                    return r.text().then(function (t) { return { ok: r.ok, status: r.status, text: t }; });
+                })
+                .then(function (res) {
+                    if (!res.ok) {
+                        toast(res.text || ('HTTP ' + res.status), true);
+                        return;
+                    }
+                    // 页面本身还在（已经加载完了），但后端马上就没了；把复活地址钉在提示条上
+                    document.getElementById('stState').textContent = '已完全停止';
+                    document.getElementById('stState').className = 'v off';
+                    toast('服务已完全停止。复活：' + url);
+                    clearTimeout(document.getElementById('toast')._t);
+                })
+                .catch(function (err) {
+                    toast('请求失败：' + (err && err.message ? err.message : err), true);
+                });
+        }
+
+        function copyText(text) {
+            // clipboard 只在安全上下文可用（局域网 http 下是 undefined），退回老办法
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).catch(function () {});
+                return;
+            }
+            var ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            try { document.execCommand('copy'); } catch (e) { /* 复制不了就让用户自己记 */ }
+            document.body.removeChild(ta);
+        }
+
         function loadLog() {
             var btn = document.getElementById('logBtn');
             var box = document.getElementById('logBox');
@@ -651,6 +735,10 @@
         document.addEventListener('visibilitychange', function () {
             if (!document.hidden) refresh();
         });
+
+        // 复活地址先在页面上摆好（端口由 /resources/config.js 下发，改了选项也跟着变）
+        document.getElementById('reviveUrl').textContent =
+            reviveUrl().replace(/^http:\/\//, '') || '（config.js 未就绪）';
 
         refresh();
     </script>
