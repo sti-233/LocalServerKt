@@ -44,7 +44,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 object Ai {
     private const val modelName = "agnes-3.0-flash"
-    private const val baseUrl = "https://apihub.agnes-ai.com/v1/chat/completions"
+    private const val baseUrl = "https://api.agnes-ai.cn/v1/chat/completions"
     private const val apiKey = Secrets.agnesApiKey
 
     /** 单条消息最多带几张图：再多上游 token 也吃不下，前端面板同样按这个数限制 */
