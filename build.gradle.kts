@@ -31,6 +31,47 @@ application {
     mainClass.set("localserver.ServerKt")
 }
 
+/**
+ * 生成 `lib/tikzjax/tex_files/index.json`：TeX 宏包数据清单。
+ *
+ * 为什么要它：知识页的 Service Worker 要在安装时把这些 `.dat` 全部预装进缓存，
+ * 否则离线时画一张"没用过的宏包"的图就会编译失败（`tex_files/${sty}.dat` 拉不到）。
+ * 但资源都打进 jar 里，**运行时无法枚举目录** —— 所以清单得在构建期定下来。
+ *
+ * 不把 249 个文件名硬编码进 SW：宏包集变了就得手工同步，漏一个就有一张图坏掉。
+ */
+val generateTikzIndex by tasks.registering {
+    val srcDir = layout.projectDirectory.dir("src/main/resources/lib/tikzjax/tex_files")
+    val outFile = layout.buildDirectory.file("generated/tikz/tex_files/index.json")
+
+    inputs.dir(srcDir)
+    outputs.file(outFile)
+
+    doLast {
+        val dir = srcDir.asFile
+        val names = if (dir.isDirectory) {
+            dir.listFiles { f -> f.isFile && f.name.endsWith(".dat") }
+                ?.map { it.name }
+                ?.sorted()
+                ?: emptyList()
+        } else {
+            emptyList()
+        }
+        val out = outFile.get().asFile
+        out.parentFile.mkdirs()
+        // 手写 JSON 够用：文件名只含字母/数字/点/下划线/连字符，不存在转义问题
+        out.writeText(names.joinToString(",", "[", "]") { "\"$it\"" }, Charsets.UTF_8)
+        println("tikz index: ${names.size} 个宏包数据已登记")
+    }
+}
+
+tasks.processResources {
+    // 清单在打包时混进 resources 的同一路径下
+    from(generateTikzIndex) {
+        into("lib/tikzjax/tex_files")
+    }
+}
+
 tasks.jar {
     manifest {
         attributes["Main-Class"] = "localserver.ServerKt"

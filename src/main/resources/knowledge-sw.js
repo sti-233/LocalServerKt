@@ -63,14 +63,20 @@ var SHELL_URLS = [PAGE_URL];
 /**
  * 随页面一起预装的静态资源。
  *
- * 不含 `tikzjax/`（408 个文件 6.2MB）：那是画 TikZ 图才用到的，第一次用到时按需
- * 进缓存就够，为它拖慢安装不值得。
- *
  * **`config.js` 必须预装**：它是服务端动态生成的（内容只有 SERVER_IP 与几个端口），
  * 但页面里所有地址拼接都靠它 —— 离线时拿不到，`ServerUrl.ws()` 会返回空串，
  * WebSocket 就会去连"页面自己的 URL"（实测报 `wss://…/knowledge.html` 握手失败）。
  * 它虽然每次请求都现生成，但装进缓存后 `staleWhileRevalidate` 会在联网时自动刷新，
  * 所以预装一份过期副本只影响"离线时看到的是上次的 IP"，比拿不到强得多。
+ *
+ * **TikZJax 相关的资源分两批**（见 [install] 里的 `TIKZ_*`）：
+ * - 第一批（编译核心 + 字体）必须装成功才能离线画图：`run-tex.js` 是 worker 源码、
+ *   `tex.wasm.dat` + `core.dump.dat` 是 TeX 引擎本体，缺一个都起不来；
+ *   而 `fonts.css` + `fonts/*.woff2` 决定**图里的字能不能显示** ——
+ *   少一个字形，SVG 里那段 `<text>` 就落不到字形上，画出来是豆腐块。
+ * - 第二批（`tex_files/*.dat`，249 个宏包数据）只在用到对应宏包时才读，
+ *   但离线时现拉是不可能成功的，所以也得预装；它最多、最慢，放在最后装，
+ *   装了 90% 也比"一个都没有"强得多。
  */
 var PRECACHE = [
     '/resources/config.js',
@@ -110,6 +116,43 @@ var PRECACHE = [
     '/resources/lib/katex/fonts/KaTeX_Typewriter-Regular.woff2'
 ];
 
+/**
+ * TikZ 离线渲染的**核心**资源 —— 少一个就画不出图，必须装成功。
+ *
+ * `run-tex.js` 尤其容易被忽略：TikZJax 把它 fetch 成文本再 `URL.createObjectURL`
+ * 变成 worker。SW 不接管这个请求的话，离线时 worker 都起不来，
+ * 表现就是"图一直在转圈"或"编译失败"，而控制台只报一句 worker 加载失败。
+ */
+var TIKZ_CORE = [
+    '/resources/lib/tikzjax/tikzjax.min.js',
+    '/resources/lib/tikzjax/run-tex.js',
+    '/resources/lib/tikzjax/tex.wasm.dat',
+    '/resources/lib/tikzjax/core.dump.dat',
+    '/resources/lib/tikzjax/fonts.css',
+    '/resources/lib/tikzjax/assets/broken-image.svg',
+    // 宏包清单本身也必须进缓存：下面 [texFileUrls] 是从缓存里读它的，
+    // 没装进缓存就拿不到清单，249 个宏包一个都不会被预下载
+    '/resources/lib/tikzjax/tex_files/index.json'
+];
+
+/**
+ * TikZ 的字形（152 个，约 1.5MB）。
+ *
+ * **必须预装**：编译成功的 SVG 里，每个字符是一个 `<text>`，字形来自 fonts.css
+ * 的 @font-face。离线时字体没缓存，字就退化显示 —— 这正是"图编译成功了但里面的字
+ * 全是占位符/豆腐块"的原因。它跟编译是两个独立环节：编译只需要宏包数据，
+ * 显示才需要字形。
+ */
+var TIKZ_FONTS_PREFIX = '/resources/lib/tikzjax/fonts/';
+
+/**
+ * TeX 宏包数据（249 个，约 1.4MB）。
+ *
+ * 这些只在用到对应宏包时按需读（`tex_files/${sty}.dat`），所以在线时只有真用过
+ * 的那几个会进缓存。离线想画一张没用过的图就会失败 —— 所以全量预装。
+ */
+var TIKZ_TEX_PREFIX = '/resources/lib/tikzjax/tex_files/';
+
 /** 新建接口：唯一做离线排队的写操作 */
 var CREATE_URL = '/api/knowledge/node';
 
@@ -118,17 +161,110 @@ var API_CACHE_MAX = 200;
 
 // ===== 生命周期 =====
 
+/**
+ * 逐个往缓存里塞，**并发有上限**。
+ *
+ * 408 个 tikzjax 文件一次性 `Promise.all` 会把浏览器发出几百个并发请求，
+ * 局域网那台机器上直接把连接数打满（`max-conns` 之外的排队也会拖慢正常页面加载）。
+ * 分成几路慢慢装，装不完也不影响安装完成 —— 下一个版本再补齐。
+ */
+function addAllLimited(cache, urls, concurrency) {
+    var limit = concurrency || 6;
+    var i = 0;
+    var ok = 0, failed = 0;
+
+    function worker() {
+        if (i >= urls.length) return Promise.resolve();
+        var url = urls[i++];
+        return cache.add(new Request(url, { cache: 'reload' })).then(function () {
+            ok++;
+        }, function () {
+            // 单个文件缺失（某次改动删了字体/宏包）不该把整次安装带崩，
+            // 但要记下来 —— 排查"离线时某张图坏了"能直接定位到缺哪个
+            failed++;
+            console.warn('[knowledge-sw] 预缓存失败，已跳过：', url);
+        }).then(worker);
+    }
+
+    var starters = [];
+    for (var k = 0; k < limit; k++) starters.push(worker());
+    return Promise.all(starters).then(function () {
+        return { ok: ok, failed: failed };
+    });
+}
+
+/**
+ * 从已预装的 `fonts.css` 里解析出全部 @font-face 地址。
+ *
+ * 不把 152 个字体文件名写死在 SW 里：字体集是打包进来的，改版本时文件名会变，
+ * 写死一份就得手工同步，漏一个就有一个字形显示不出来。CSS 本来就是唯一权威来源。
+ */
+function fontUrlsFromCss(cache) {
+    return cache.match('/resources/lib/tikzjax/fonts.css').then(function (resp) {
+        if (!resp) return [];
+        return resp.text();
+    }).then(function (css) {
+        if (!css) return [];
+        var urls = [];
+        var re = /url\(\s*['"]?([^'")]+)['"]?\s*\)/g;
+        var m;
+        while ((m = re.exec(css)) !== null) {
+            var u = m[1];
+            // CSS 里写的是相对路径（fonts/cmr10.woff2），换成站内绝对路径
+            if (u.indexOf('data:') === 0) continue;
+            if (u.charAt(0) !== '/') u = '/resources/lib/tikzjax/' + u;
+            if (urls.indexOf(u) < 0) urls.push(u);
+        }
+        return urls;
+    }).catch(function () { return []; });
+}
+
+/**
+ * tex_files 的清单。
+ *
+ * 不写死 249 个名字：这份清单会随宏包集变化。构建期由 Gradle 任务把它生成为
+ * `tex_files/index.json`（资源都打进 jar，运行时无法枚举目录）。
+ *
+ * **先查缓存、再回源**：清单本身也在 TIKZ_CORE 里，正常情况缓存就有；
+ * 但万一那次 `cache.add` 失败（比如服务端正好在重启），至少还能现拉一次，
+ * 不能因为一个 7844 字节的清单把 249 个宏包全丢掉。
+ */
+function texFileUrls(cache) {
+    return cache.match('/resources/lib/tikzjax/tex_files/index.json').then(function (resp) {
+        if (resp) return resp.json().catch(function () { return null; });
+        return fetch('/resources/lib/tikzjax/tex_files/index.json', { cache: 'reload' })
+            .then(function (r) { return r.ok ? r.json() : null; })
+            .catch(function () { return null; });
+    }).then(function (list) {
+        if (!Array.isArray(list)) {
+            console.warn('[knowledge-sw] 宏包清单缺失，本次不预装 tex_files');
+            return [];
+        }
+        return list.map(function (name) {
+            return '/resources/lib/tikzjax/tex_files/' + name;
+        });
+    }).catch(function () { return []; });
+}
+
 self.addEventListener('install', function (event) {
     event.waitUntil(
         // 页面壳与静态资源装进同一个缓存。壳装失败就是安装失败 ——
-        // 一个装不上首页的离线 SW 没有意义；静态资源逐个装，某个 404 不该把整次安装带崩。
+        // 一个装不上首页的离线 SW 没有意义；其余资源逐个装，某个 404 不该把整次安装带崩。
         caches.open(CACHE).then(function (cache) {
             return cache.addAll(SHELL_URLS).then(function () {
-                return Promise.all(PRECACHE.map(function (url) {
-                    return cache.add(new Request(url, { cache: 'reload' })).catch(function () {
-                        /* 单个资源缺失（比如某次改动删了字体）不算致命 */
-                    });
-                }));
+                return addAllLimited(cache, PRECACHE, 8);
+            }).then(function () {
+                // TikZ 三组资源：核心 → 字体 → 宏包数据。
+                // 顺序有意义：核心缺了后面都没用；字体决定图里的字能不能显示。
+                return addAllLimited(cache, TIKZ_CORE, 4);
+            }).then(function () {
+                return fontUrlsFromCss(cache).then(function (fonts) {
+                    return addAllLimited(cache, fonts, 6);
+                });
+            }).then(function () {
+                return texFileUrls(cache).then(function (pkgs) {
+                    return addAllLimited(cache, pkgs, 6);
+                });
             });
         }).then(function () {
             // 不等旧页面关掉就接管：这是个局域网小工具，用户不会同时开一堆标签页
@@ -255,8 +391,33 @@ function networkFirstApi(event) {
     }).catch(function () {
         return fromCache(API_CACHE, request).then(function (cached) {
             if (cached) return cached;
-            return offlineJson('当前离线，这条内容没有本地缓存');
+            return fromFallbackKey(request);
         });
+    });
+}
+
+/**
+ * 缓存键对不上时，退一步找个等价的那份。
+ *
+ * 具体的坑是图谱快照：页面每次同步都带增量参数（`graph?since=<rev>`），
+ * 每个 rev 都会写成一条独立的缓存条目 —— 离线重开页面时 `S.rev` 归零、请求的是
+ * `since=0`，命中；可一旦页面在联网期间同步过（`S.rev` 变成别的值）再断网，
+ * 请求的就是 `since=<那个 rev>`，没缓存过，于是整页空白。
+ *
+ * 而增量快照是**叠在上一份之上的**，光有它自己也画不出完整图谱。所以离线时
+ * 一律退回全量那份（`since=0`）：内容可能旧一点，但至少能读能看。
+ * 这也正是本 SW 的定位 —— 离线看的是"上次看到的样子"。
+ */
+function fromFallbackKey(request) {
+    var url;
+    try { url = new URL(request.url); } catch (e) { return offlineJson('当前离线，这条内容没有本地缓存'); }
+    if (url.pathname !== '/api/knowledge/graph') {
+        return offlineJson('当前离线，这条内容没有本地缓存');
+    }
+    url.search = '?since=0';
+    return fromCache(API_CACHE, url.href).then(function (cached) {
+        if (cached) return cached;
+        return offlineJson('当前离线，本地还没有内容缓存；联网打开一次即可离线阅读');
     });
 }
 

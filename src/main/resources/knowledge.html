@@ -868,6 +868,8 @@
         pendingConflict: null,
         linkSourceId: '', linkTargetId: '',
         ws: null, wsRetry: 0, wsTimer: null,
+        probeTimer: null, // 定期探服务器是否还在（见 startProbeLoop）
+        tikzPrefetching: false, // TikZ 运行时正在往 HTTP 缓存里拉（见 prefetchTikzRuntime）
         cy: null,
         cam: null,        // 图谱上次的视角 {zoom,x,y}，重建实例时还原
         savedCam: null,   // 上次退出前落盘的视角，刷新后从这里接着看
@@ -876,6 +878,7 @@
         detailCam: null,  // 进详情前的图谱视角 {zoom,x,y}，退出时还原
         myNew: {},        // id -> true，我在这一轮里刚新建的节点（决定它摆在哪）
         booted: false,
+        serverDown: false, // 最近一次请求连不上服务器（!= !navigator.onLine，见 isOffline）
         sw: null,         // Service Worker 注册结果（没有离线能力时为 null）
         outbox: 0,        // SW 报回来的待同步条目数
         swFlushed: false  // 是否观察到过队列从有到无（用来触发一次重新拉取）
@@ -975,6 +978,84 @@
      * **直接网络失败**。这里统一兜一层：网络层异常（TypeError: Failed to fetch）
      * 翻成一条人话，并且不吞掉 —— 调用方照旧走 `.catch`，只是拿到的 message 有意义。
      */
+    /**
+     * 现在是不是"用不上服务器"。
+     *
+     * **不能只看 `navigator.onLine`**：它只反映网卡。局域网里最常见的故障是
+     * 服务器关了 / 换了 IP / 连的是别的网段，此时网卡好得很、`onLine` 仍是
+     * `true`，所有请求却都失败。早先按 `onLine` 决定"要不要走离线路径"，结果
+     * 服务器一关就既不走离线、又拿不到数据 —— 整页空白。
+     *
+     * 光看请求结果也不够：内容来自 SW 缓存时，响应是 200，看着像服务器好好的。
+     * 所以另有一个显式探针（[probeServer]）盯着 `/serverStatus` ——
+     * 那个路径 SW 刻意不拦，探针失败就等于"服务器真的连不上"。
+     */
+    function isOffline() {
+        return !navigator.onLine || S.serverDown === true;
+    }
+
+    /** 请求失败（网络层异常或 SW 回 503 offline）时记一笔，成功就清掉 */
+    function markDown(down) {
+        if (S.serverDown === down) return;
+        S.serverDown = down;
+        refreshOfflineBar();
+    }
+
+    /** 探测超时：连不上时浏览器自己可能拖很久，超过就按"连不上"处理 */
+    var PROBE_TIMEOUT = 2000;
+
+    /**
+     * 探一次 `/serverStatus`。
+     *
+     * 选它是因为它**免鉴权、永远可达、而且 SW 刻意不缓存**（见 knowledge-sw.js），
+     * 所以它失败就等于"服务器真的连不上"，不会被一份缓存副本糊弄过去。
+     */
+    function probeServer() {
+        if (typeof AbortController === 'undefined') {
+            return fetch('/serverStatus', { cache: 'no-store' })
+                .then(function () { return false; })
+                .catch(function () { return true; });
+        }
+        var ctl = new AbortController();
+        var timer = setTimeout(function () { ctl.abort(); }, PROBE_TIMEOUT);
+        return fetch('/serverStatus', { cache: 'no-store', signal: ctl.signal })
+            .then(function () { return false; })
+            .catch(function () { return true; })
+            .then(function (down) {
+                clearTimeout(timer);
+                return down;
+            });
+    }
+
+    /** 探一次并刷新提示条（顺带把正文预取接上：刚恢复时正好补） */
+    function refreshConnectivity() {
+        return probeServer().then(function (down) {
+            markDown(down);
+            return down;
+        });
+    }
+
+    /**
+     * 定期探一次，别等用户操作才发现服务器已经没了。
+     *
+     * **为什么需要定时器**：`markDown(true)` 只在这一页**真的发请求**时才被调用。
+     * 用户把页面打开着不动（看图谱、翻正文），服务器在背后关掉了，页面上的
+     * 数据全在 `S.nodes` 内存里照样能看 —— 看起来一切正常，直到点"编辑"才发现
+     * 发不出去。提示条也要等到那时候才出现，等于没起到提示作用。
+     *
+     * 间隔 20 秒：这是个只有几十字节的 JSON，代价可以忽略；比 5 秒省得多，
+     * 又不至于让用户盯着一个已经"死了"的页面超过半分钟。
+     */
+    var PROBE_INTERVAL = 20000;
+    function startProbeLoop() {
+        clearInterval(S.probeTimer);
+        S.probeTimer = setInterval(function () {
+            // 编辑器开着的时候轻一点：探测本身只是几十字节的请求，不影响写东西；
+            // 真断了正好能及时提示，所以这里不特殊处理，照探。
+            refreshConnectivity();
+        }, PROBE_INTERVAL);
+    }
+
     function api(method, path, body, headers) {
         var opt = { method: method, headers: { 'Accept': 'application/json' } };
         if (body !== undefined) {
@@ -984,10 +1065,11 @@
         if (headers) for (var k in headers) opt.headers[k] = headers[k];
         return fetch(path, opt).catch(function (e) {
             // 到这儿说明请求根本没发出去（SW 没拦、或 SW 自己也失败了）
-            var err = new Error(navigator.onLine
-                ? ('网络请求失败：' + (e && e.message ? e.message : '未知错误'))
-                : '当前离线，这个操作需要联网（离线只能新建知识点）');
-            err.offline = !navigator.onLine;
+            markDown(true);
+            var err = new Error(isOffline()
+                ? '当前连不上服务器，这个操作需要联网（离线只能新建知识点）'
+                : ('网络请求失败：' + (e && e.message ? e.message : '未知错误')));
+            err.offline = isOffline();
             throw err;
         }).then(function (resp) {
             return resp.json().catch(function () { return {}; }).then(function (data) {
@@ -998,6 +1080,9 @@
                 // 这两个标记让调用方能区分"服务端拒绝"和"根本没发出去"。
                 if (data.offline) data.__offline = true;
                 if (data.queued) data.__queued = true;
+                // SW 的 503 offline 是"连不上服务器"的可靠信号；正常响应则说明通了
+                if (data.__offline) markDown(true);
+                else if (resp.ok) markDown(false);
                 return data;
             });
         });
@@ -1376,12 +1461,26 @@
     // 而是盯着这些块：DOM 安静下来（300ms 没人动）且里面还有占位符，才动手。
     // 换完自己会触发一次 mutation，但那时已经没有占位符了，循环自然停。
     var tikzSweepTimer = null, tikzLastTouch = 0, tikzWatchOn = false;
-    function tikzPlaceholderLeft(svg, map) {
-        if (!map) return false;
+
+    /**
+     * 把 SVG 里所有 <text> 解码后拼成一整条。
+     *
+     * **必须拼起来找，不能逐节点找**：dvisvgm 会把一串字拆成多个 <text>
+     * （"Derivative" 就是 Der / ivat / ive 三段），占位符也常被劈开。
+     * 逐节点 indexOf 永远找不全，`tikzRestoreText` 里的跨节点匹配也就失效 ——
+     * 表现正是"图编译成功了，里面的字还是占位符"。
+     */
+    function tikzJoinedText(svg) {
         var all = '';
         var ts = svg.querySelectorAll('text');
         for (var i = 0; i < ts.length; i++) all += tikzDecode(ts[i].textContent || '');
-        for (var k in map) { if (all.indexOf(k) >= 0) return true; }
+        return all;
+    }
+
+    function tikzPlaceholderLeft(svg, map) {
+        if (!map) return false;
+        var joined = tikzJoinedText(svg);
+        for (var k in map) { if (joined.indexOf(k) >= 0) return true; }
         return false;
     }
     function sweepTikz() {
@@ -1422,15 +1521,27 @@
         clearTimeout(tikzSweepTimer);
         var started = Date.now();
         (function tick() {
-            // DOM 还在动就先等着：这会儿换上去的会被插件随后那次序列化冲掉
-            if (Date.now() - tikzLastTouch < 300) {
-                if (Date.now() - started < 90000) tikzSweepTimer = setTimeout(tick, 150);
+            // DOM 还在动就先等着：这会儿换上去的会被插件随后那次序列化冲掉。
+            //
+            // **但这个"等"必须有上限**。这一页有持续性 DOM 变化（连接状态圆点、
+            // 队列计数、时间戳刷新），只要它们一直在动，`tikzLastTouch` 就永远在更新，
+            // 安静 300ms 的条件永不成立 —— 旧版直接 90 秒后放弃，占位符就永久留着了。
+            // 表现正是用户看到的"图编译成功了，里面的字全是占位符"。
+            // 所以：等超过 2 秒就不再理会安静条件，直接换。
+            var quiet = Date.now() - tikzLastTouch;
+            var waited = Date.now() - started;
+            if (quiet < 300 && waited < 2000) {
+                tikzSweepTimer = setTimeout(tick, 150);
                 return;
             }
             sweepTikz();
             // 首次用 circuitikz/forest 要现装宏包，慢的时候十几秒都有，给足 90 秒
             if (!tikzBusy()) return;
-            if (Date.now() - started > 90000) return;
+            if (waited > 90000) {
+                // 兜底：实在换不回来，至少把占位符标出来，别让用户以为图里就该长这样
+                console.warn('[tikz] 占位符还原超时，仍有块含占位符');
+                return;
+            }
             tikzSweepTimer = setTimeout(tick, 300);
         })();
     }
@@ -1476,21 +1587,100 @@
         if (typeof snap.rev === 'number') S.rev = snap.rev;
     }
 
+    /**
+     * 图谱快照存本机。
+     *
+     * **不能只靠 Service Worker**。SW 只在安全上下文里注册得到 —— 从
+     * `http://192.168.x.x` 进来时 `navigator.serviceWorker` 是 `undefined`，
+     * 页面根本没有离线层。那种情况下服务器一断，页面虽然还开着，
+     * 列表、图谱、搜索却全是空的（早先只有正文存了本机，快照没存）。
+     *
+     * 存的是**合并后的整表**而不是这次响应本身：增量响应只有改动过的那几条，
+     * 存它等于每次只留一份碎片。
+     *
+     * 上限 2MB / 3000 个节点：快照只带摘要（excerpt），一条一两百字节，
+     * 三千条也就几百 KB；真超了宁可少存，也不能把 IndexedDB 配额吃光
+     * （那是整库共用，超了浏览器会整片清掉，连正文副本一起没）。
+     */
+    var SNAP_KEY = 'knowledge_graph_snapshot';
+    var SNAP_TTL = 90 * 24 * 3600 * 1000;
+    var SNAP_MAX_NODES = 3000;
+    var SNAP_MAX_BYTES = 2 * 1024 * 1024;
+
+    function saveSnapshotLocal() {
+        var nodes = [], edges = [], n = 0;
+        for (var id in S.nodes) {
+            if (n++ >= SNAP_MAX_NODES) break;
+            nodes.push(S.nodes[id]);
+        }
+        var m = 0;
+        for (var eid in S.edges) {
+            if (m++ >= SNAP_MAX_NODES) break;
+            edges.push(S.edges[eid]);
+        }
+        var snap = { nodes: nodes, edges: edges, rev: S.rev, full: true, at: Date.now() };
+        // 用 JSON 长度估体积：快照是纯数据，估算够用，不必真编码一遍看字节数
+        var probe;
+        try { probe = JSON.stringify(snap); } catch (err) { return Promise.resolve(false); }
+        if (probe.length > SNAP_MAX_BYTES) {
+            console.warn('[knowledge] 图谱快照过大，未存本机：', probe.length);
+            return Promise.resolve(false);
+        }
+        return IdbStore.kvSet(SNAP_KEY, snap, SNAP_TTL);
+    }
+
+    function readSnapshotLocal() {
+        return IdbStore.kvGet(SNAP_KEY).then(function (v) {
+            if (!v || !Array.isArray(v.nodes)) return null;
+            return v;
+        });
+    }
+
     function pull(since) {
-        return api('GET', '/api/knowledge/graph?since=' + (since || 0)).then(function (data) {
+        // 离线时一律请求 `since=0`（全量）：增量快照是叠在上一份之上的，断网后
+        // `S.rev` 还停在联网时的值，拿它去要增量只会命中 SW 里没有的 URL，
+        // 整页空白。要全量至少能跟本地那份叠起来看。
+        var useSince = isOffline() ? 0 : (since || 0);
+
+        // 连不上时用本机快照顶上去。两种"连不上"都要兜：
+        // ① SW 回 503 + offline:true（有 SW 但没缓存这条 URL）
+        // ② fetch 直接抛（根本没有 SW —— http 局域网访问就是这种）
+        function fallback(reason) {
+            return readSnapshotLocal().then(function (snap) {
+                if (!snap) throw (reason || new Error('当前连不上服务器，本地没有缓存内容'));
+                // 本机快照永远当全量用：它是上次合并后的整表，再叠一次增量会重复
+                snap.full = true;
+                applySnapshot(snap);
+                markDown(true);
+                var when = snap.at ? new Date(snap.at).toLocaleString() : '';
+                toast('连不上服务器，显示的是本机快照' + (when ? '（' + when + '）' : ''));
+                return snap;
+            });
+        }
+
+        return api('GET', '/api/knowledge/graph?since=' + useSince).then(function (data) {
             if (!data.__ok) {
-                // 断网且 SW 里没有这份快照：明确说"没缓存"，别让用户以为服务端出错
-                if (data.__offline) throw new Error('当前离线，本地没有缓存内容');
+                // 断网且没有本机快照：明确说"没缓存"，别让用户以为服务端出错
+                if (data.__offline) return fallback(new Error('当前连不上服务器，本地没有缓存内容'));
                 throw new Error(data.error || '同步失败');
             }
+            // 全量快照自己带 full=true，applySnapshot 会先清表再铺，不用在这儿再清一次
             applySnapshot(data);
+            // 存一份到本机：没有 SW 的环境（http 局域网访问）全靠它
+            saveSnapshotLocal();
             return data;
+        }).catch(function (e) {
+            // 只在"确实连不上"时用本机快照。服务端自己报的错（400/500、同步失败）
+            // 必须原样抛给用户 —— 拿旧快照顶上去会让人以为数据好好的，
+            // 而真正的问题（版本冲突、数据写坏）被一句"显示的是本机快照"盖住了。
+            if (e && e.offline) return fallback(e);
+            if (isOffline()) return fallback(e);
+            throw e;
         });
     }
 
     // ===== 正文 =====
-    // 图谱快照只带摘要（几百个节点全塞正文首屏就废了），正文得单拉 /api/knowledge/node。
-    // 早先详情和编辑器都直接读 n.body —— 而快照里压根没有这个字段，于是详情一片空白、
+    // 图谱快照只带摘要（几百个节点全塞正文首屏就废了），正文得单拉 /api/knowledge/node。    // 早先详情和编辑器都直接读 n.body —— 而快照里压根没有这个字段，于是详情一片空白、
     // 编辑一进去就是空正文，保存等于把原文覆盖没了。
     // 缓存按 version 命中：别人改过 version 就变，自然重拉。
     function bodyOf(id) {
@@ -1501,15 +1691,223 @@
         return c.body;
     }
 
+    // 正文落到本机 IndexedDB，只为了离线时还能读。
+    //
+    // **不能只靠 SW 缓存**：SW 缓存的是 URL，而正文 URL 带 id（`node?id=xxx`），
+    // 只有"点开过的那几条"才会被缓存。离线时点一个没打开过的条目就只剩一句
+    // "正文加载失败"——而这个页面的离线价值恰恰是"随时翻看已有的知识点"。
+    // 所以浏览过的正文另外存一份在库里，按 id 取，与 URL 无关。
+    var BODY_TTL = 30 * 24 * 3600 * 1000;
+    function bodyKey(id) { return 'knowledge_body_' + id; }
+
+    function readBodyLocal(id) {
+        return IdbStore.kvGet(bodyKey(id)).then(function (v) {
+            if (!v || typeof v.body !== 'string') return null;
+            var n = S.nodes[id];
+            // 版本对不上就是别人改过了：宁可显示"没有本地副本"，也不给旧内容
+            if (n && typeof v.version === 'number' && v.version !== n.version) return null;
+            return v;
+        });
+    }
+
+    function writeBodyLocal(id, version, body) {
+        // 单条上限跟服务端一致（20000 字）；超长的不落盘，免得把配额吃光
+        if (typeof body !== 'string' || body.length > 20000) return Promise.resolve(false);
+        return IdbStore.kvSet(bodyKey(id), { version: version, body: body, at: Date.now() }, BODY_TTL);
+    }
+
     // resolve {ok:true, body} 或 {ok:false}；失败不抛，调用方自己决定要不要提示
     function loadBody(id) {
         var cached = bodyOf(id);
         if (cached !== null) return Promise.resolve({ ok: true, body: cached });
-        return api('GET', '/api/knowledge/node?id=' + encodeURIComponent(id)).then(function (data) {
-            if (!data.__ok || !data.node) return { ok: false };
-            S.bodies[id] = { version: data.node.version, body: data.node.body || '' };
-            return { ok: true, body: S.bodies[id].body };
-        }).catch(function () { return { ok: false }; });
+
+        // 连不上服务器时先翻本机，再去请求 —— 反正请求也只会拿到 SW 的 503
+        var first = isOffline() ? readBodyLocal(id) : null;
+        return (first || Promise.resolve(null)).then(function (local) {
+            if (local) {
+                S.bodies[id] = { version: local.version, body: local.body };
+                return { ok: true, body: local.body };
+            }
+            return api('GET', '/api/knowledge/node?id=' + encodeURIComponent(id)).then(function (data) {
+                if (!data.__ok || !data.node) {
+                    // SW 离线无缓存时回 503 + offline:true，走的是"成功响应"这条路而不是异常，
+                    // 所以这里也得兜一次本机副本，不能只在 catch 里兜
+                    return readBodyLocal(id).then(function (v) {
+                        if (!v) return { ok: false };
+                        S.bodies[id] = { version: v.version, body: v.body };
+                        return { ok: true, body: v.body };
+                    });
+                }
+                S.bodies[id] = { version: data.node.version, body: data.node.body || '' };
+                writeBodyLocal(id, data.node.version, data.node.body || '');
+                return { ok: true, body: S.bodies[id].body };
+            }).catch(function () {
+                return readBodyLocal(id).then(function (v) {
+                    if (!v) return { ok: false };
+                    S.bodies[id] = { version: v.version, body: v.body };
+                    return { ok: true, body: v.body };
+                });
+            });
+        });
+    }
+
+    /**
+     * 联网时把正文慢慢抓下来存本机。
+     *
+     * 按"最近改过的"优先，抓够 [limit] 条就停 —— 一个二十条的库能全存下，
+     * 两千条的库只保住最近那批。这是有意的：真离线了，最先想翻的通常也是
+     * 最近写过的东西。全程串行、每条之间歇一下，不跟正常操作抢带宽。
+     */
+    var prefetching = false;
+    function prefetchBodies(limit) {
+        // **不能因为"当前浏览器没 SW"就跳过**：这一整块的价值恰恰在没有 SW 的场合
+        // （http://192.168.x.x 进来时根本注册不了 SW，全靠 IndexedDB）。
+        // 早先这里写着 `if (prefetching || isOffline()) return;` —— isOffline 现在
+        // 一旦探针失败就为真，探针在联网但也可能短暂失败，那样会整天不预取。
+        // 这里只挡"确实连不上"，不挡"没有 SW"。
+        if (prefetching || S.serverDown === true || !navigator.onLine) return;
+        var ids = aliveNodes()
+            .sort(function (a, b) { return (b.updatedAt || 0) - (a.updatedAt || 0); })
+            .slice(0, limit || 120)
+            .map(function (n) { return n.id; });
+        if (!ids.length) return;
+        prefetching = true;
+        var i = 0;
+        (function next() {
+            if (i >= ids.length || isOffline()) { prefetching = false; return; }
+            var id = ids[i++];
+            var n = S.nodes[id];
+            readBodyLocal(id).then(function (v) {
+                // 本机已有同版本副本就不用再拉
+                if (v && n && v.version === n.version) return null;
+                return api('GET', '/api/knowledge/node?id=' + encodeURIComponent(id))
+                    .then(function (data) {
+                        if (data.__ok && data.node) {
+                            S.bodies[id] = { version: data.node.version, body: data.node.body || '' };
+                            return writeBodyLocal(id, data.node.version, data.node.body || '');
+                        }
+                        return null;
+                    });
+            }).catch(function () { return null; })
+                .then(function () { setTimeout(next, 120); });
+        })();
+    }
+
+    /**
+     * 把 TikZ 编译器本身拉进 HTTP 缓存。
+     *
+     * **为什么需要**：TikZ 不是"把文本画成图"，是在浏览器里跑一整个 TeX 引擎
+     * （`tex.wasm.dat` 118KB + `core.dump.dat` 2.6MB + `run-tex.js` 514KB），
+     * 再按需取宏包数据（`tex_files/*.dat` 249 个 1.4MB）和字形（`fonts/*.woff2`
+     * 152 个 1.5MB）。正文里那几行 `\draw` 只是给编译器的输入，没有引擎什么都画不出来。
+     *
+     * 有 SW 时这些在 `install` 里已经全量预装（见 knowledge-sw.js 的 TIKZ_CORE /
+     * fontUrlsFromCss / texFileUrls），这里直接跳过 —— 不然等于下载两遍。
+     *
+     * 没有 SW 时（`http://192.168.x.x` 进来，`navigator.serviceWorker` 是 undefined）
+     * 就只能靠 HTTP 缓存：`Server.kt` 的 `cacheControl` 已经给 `.dat` / `.woff2`
+     * 设了 7 天 `max-age`，所以只要**在线时拉过一次**，离线就还能编译。
+     * 不主动拉的话，用户只在线编译过 A 图，离线想编译一张用 circuitikz 的 B 图
+     * 就会因为缺宏包而失败 —— 这正是"部分图片编译失败"的来源。
+     *
+     * **只拉一次，宁可少拉也不错拉**：整包 6.2MB，用 IndexedDB 记一个标记，
+     * 拉完就不再拉；失败也记标记（否则每次进页面都重试 400 个会失败的请求）。
+     * 全部串行、并发 4，不跟正文预取抢带宽。
+     */
+    var TIKZ_CACHE_FLAG = 'knowledge_tikz_cached';
+    var TIKZ_CACHE_TTL = 7 * 24 * 3600 * 1000;   // 跟服务端的 max-age 对齐
+
+    function prefetchTikzRuntime() {
+        // **不能只判 `S.sw`**：registerSW 是异步的，boot 里调到这里时 S.sw 往往
+        // 还是 null，会被误判成"没有 SW"、白拉 6.2MB。所以先看环境：
+        // 压根不支持 SW（非安全上下文）就是真没有，直接拉；
+        // 支持的话等注册结果落地再决定 —— 装上了就跳过（install 已经全装）。
+        if (!swSupported()) return doPrefetchTikz();
+        if (S.sw) return;                       // 已确认有 SW，跳过
+        // 等 SW 状态确定：注册成功后 S.sw 会被赋值，失败则一直是 null。
+        // 最多等 8 秒（安装要下载 6MB，慢的时候会超过这个时间，那时先不动手，
+        // 下次进页面再说 —— 反正 install 会自己装完）。
+        var waited = 0;
+        var timer = setInterval(function () {
+            waited += 500;
+            if (S.sw) { clearInterval(timer); return; }        // 有 SW，不用拉
+            if (waited >= 8000) { clearInterval(timer); doPrefetchTikz(); }
+        }, 500);
+    }
+
+    function doPrefetchTikz() {
+        if (S.serverDown === true || !navigator.onLine) return;
+        if (S.tikzPrefetching) return;
+        S.tikzPrefetching = true;
+
+        IdbStore.kvGet(TIKZ_CACHE_FLAG).then(function (done) {
+            if (done) { S.tikzPrefetching = false; return null; }
+
+            var cores = [
+                '/resources/lib/tikzjax/tikzjax.min.js',
+                '/resources/lib/tikzjax/run-tex.js',
+                '/resources/lib/tikzjax/tex.wasm.dat',
+                '/resources/lib/tikzjax/core.dump.dat',
+                '/resources/lib/tikzjax/fonts.css',
+                '/resources/lib/tikzjax/assets/broken-image.svg',
+                '/resources/lib/tikzjax/tex_files/index.json'
+            ];
+
+            // 先拉核心（能出图的基础），再按清单拉宏包与字体。
+            // 顺序有讲究：核心最要紧，宏包与字体多，中途失败也还有核心可用。
+            return fetchAllLimited(cores, 3).then(function () {
+                return fetch('/resources/lib/tikzjax/tex_files/index.json', { cache: 'force-cache' })
+                    .then(function (r) { return r.ok ? r.json() : null; })
+                    .catch(function () { return null; });
+            }).then(function (list) {
+                if (!Array.isArray(list)) return null;
+                var pkgs = list.map(function (n) {
+                    return '/resources/lib/tikzjax/tex_files/' + n;
+                });
+                return fetchAllLimited(pkgs, 4);
+            }).then(function () {
+                // 字体清单从 fonts.css 里解析，不写死 152 个文件名
+                return fetch('/resources/lib/tikzjax/fonts.css', { cache: 'force-cache' }).then(function (r) {
+                    return r.ok ? r.text() : '';
+                }).catch(function () { return ''; });
+            }).then(function (css) {
+                if (!css) return null;
+                var urls = [], re = /url\(\s*['"]?([^'")]+)['"]?\s*\)/g, m;
+                while ((m = re.exec(css)) !== null) {
+                    var u = m[1];
+                    if (u.indexOf('data:') === 0) continue;
+                    if (u.charAt(0) !== '/') u = '/resources/lib/tikzjax/' + u;
+                    if (urls.indexOf(u) < 0) urls.push(u);
+                }
+                return fetchAllLimited(urls, 6);
+            });
+        }).then(function () {
+            // 不论成功失败都记标记：失败的话下次进页面重试 400 个请求只会更糟，
+            // 用户在设置页手动刷新时可以清掉这个键
+            S.tikzPrefetching = false;
+            return IdbStore.kvSet(TIKZ_CACHE_FLAG, { at: Date.now() }, TIKZ_CACHE_TTL);
+        }).catch(function () {
+            S.tikzPrefetching = false;
+        });
+    }
+
+    /**
+     * 并发抓一批 URL，只为让它们进 HTTP 缓存（不读内容）。
+     *
+     * 单个失败直接吞掉：某个宏包文件缺失不该让整批停下，能缓存多少算多少。
+     * `cache: 'force-cache'` 表示"有缓存就用缓存" —— 已下过的不会重下，
+     * 这正是我们要的（第二次进页面几乎零成本）。第一次没有缓存时才回源。
+     */
+    function fetchAllLimited(urls, concurrency) {
+        var i = 0;
+        function worker() {
+            if (i >= urls.length) return Promise.resolve();
+            var u = urls[i++];
+            return fetch(u, { cache: 'force-cache' }).catch(function () { return null; }).then(worker);
+        }
+        var starters = [];
+        for (var k = 0; k < (concurrency || 4); k++) starters.push(worker());
+        return Promise.all(starters);
     }
 
     function refreshAll() {
@@ -1973,7 +2371,16 @@
         }
         box.innerHTML = '<div class="empty">搜索中…</div>';
         api('GET', '/api/knowledge/search?limit=60&q=' + encodeURIComponent(q)).then(function (data) {
-            if (!data.__ok) { box.innerHTML = '<div class="empty">搜索失败：' + esc(data.error || '') + '</div>'; return; }
+            if (!data.__ok) {
+                // 离线（或 SW 没缓存这条查询）时退化成在本地图谱里找：标题、标签、正文摘要
+                // 都在 S.nodes 里，够用。真正的正文全文搜不到，但比一片"搜索失败"强。
+                if (data.__offline || isOffline()) {
+                    renderLocalSearch(box, q);
+                } else {
+                    box.innerHTML = '<div class="empty">搜索失败：' + esc(data.error || '') + '</div>';
+                }
+                return;
+            }
             var hits = data.hits || [];
             if (!hits.length) {
                 box.innerHTML = '<div class="empty">没有匹配「' + esc(q) + '」的知识点。<br>' +
@@ -1991,8 +2398,49 @@
             }).join('');
             bindCards(box);
         }).catch(function (e) {
+            // 请求根本没发出去（SW 没接管）：同样退化成本地搜索，而不是报错
+            if (isOffline()) { renderLocalSearch(box, q); return; }
             box.innerHTML = '<div class="empty">搜索失败：' + esc(e.message) + '</div>';
         });
+    }
+
+    /**
+     * 离线搜索：在本地已有的节点上按「标签 > 标题 > 摘要」的层级找。
+     *
+     * 层级顺序跟服务端 `/search` 保持一致（标签命中优先于标题、标题优先于正文），
+     * 这样同一次搜索在线、离线看到的先后顺序不会突然变。
+     * 差别只在于**范围**：这里搜的是本机缓存过的摘要，不是服务端的全文。
+     */
+    function renderLocalSearch(box, q) {
+        var needle = q.toLowerCase();
+        var hits = [];
+        aliveNodes().forEach(function (n) {
+            var title = String(n.title || '').toLowerCase();
+            var excerpt = String(n.excerpt || '').toLowerCase();
+            var tagHit = '';
+            (n.tags || []).forEach(function (t) {
+                if (!tagHit && t.toLowerCase().indexOf(needle) >= 0) tagHit = t;
+            });
+            var score = 0, match = '';
+            if (tagHit) { score = 3; match = 'tag'; }
+            else if (title.indexOf(needle) >= 0) { score = 2; match = 'title'; }
+            else if (excerpt.indexOf(needle) >= 0) { score = 1; match = 'body'; }
+            if (!score) return;
+            hits.push({ n: n, score: score, match: match, tag: tagHit });
+        });
+        hits.sort(function (a, b) {
+            return b.score - a.score || (b.n.updatedAt || 0) - (a.n.updatedAt || 0);
+        });
+        if (!hits.length) {
+            box.innerHTML = '<div class="empty">离线，本地没有匹配「' + esc(q) + '」的知识点。' +
+                '<br>（离线只能搜本机缓存过的摘要，全文要联网）</div>';
+            return;
+        }
+        box.innerHTML = '<div class="empty" style="padding:8px 0 12px">离线搜索：只在本机缓存里找</div>' +
+            hits.slice(0, 60).map(function (h) {
+                return cardHtml(h.n, h.match, h.tag);
+            }).join('');
+        bindCards(box);
     }
 
     // ===== 回收站 =====
@@ -2191,7 +2639,11 @@
                 var box = $('detailProse');
                 if (!box) return;
                 if (!res.ok) {
-                    box.innerHTML = '<div class="empty" style="padding:20px 0">正文加载失败，检查网络后重试</div>';
+                    box.innerHTML = '<div class="empty" style="padding:20px 0">' +
+                        (isOffline()
+                            ? '这条的正文还没存到本机。<br>联网打开一次就能离线看了。'
+                            : '正文加载失败，检查网络后重试') +
+                        '</div>';
                     return;
                 }
                 box.innerHTML = renderMarkdown(res.body) ||
@@ -2298,7 +2750,9 @@
             if (!res.ok) {
                 // 读不到就保持禁用：拿不准原文是什么的时候，宁可不让提交
                 $('btnSave').disabled = true;
-                toast('正文加载失败，请关闭后重试', true);
+                toast(isOffline()
+                    ? '离线，这条正文还没存到本机；联网打开一次再编辑'
+                    : '正文加载失败，请关闭后重试', true);
                 return;
             }
             $('fBody').value = res.body;
@@ -2939,39 +3393,55 @@
         // 离线能力与当前网络状态先画出来，别等数据回来才提示
         registerSW();
         refreshOfflineBar();
+        // 内容可能全来自 SW 缓存（响应是 200，看不出服务器已挂），
+        // 所以单独探一次，探完把提示条画准
+        refreshConnectivity();
+        // 之后每 20 秒探一次：页面开着不动时服务器断了，光靠请求失败是发现不了的
+        startProbeLoop();
 
-        Promise.all([
-            api('GET', '/api/knowledge/whoami'),
-            IdbStore.soon(loadLayout(), 250)
-        ]).then(function (r) {
-            var who = r[0] || {};
-            S.me = who.me || '';
-            S.control = !!who.control;
-            if (S.control) {
-                $('tabTrash').style.display = '';
-                // 标签管理入口只对管理员显示；服务端仍会独立校验
-                var btn = document.createElement('button');
-                btn.className = 'topbar-tag-btn';
-                btn.textContent = '标签';
-                btn.style.cssText = 'color:var(--muted);font-size:13px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:var(--card);cursor:pointer;font-family:inherit;';
-                btn.onclick = openTagManage;
-                btn.onmouseenter = function () { btn.style.color = 'var(--accent)'; btn.style.borderColor = 'var(--accent)'; };
-                btn.onmouseleave = function () { btn.style.color = 'var(--muted)'; btn.style.borderColor = 'var(--border)'; };
-                $('btnNew').parentNode.insertBefore(btn, $('btnNew'));
-            }
+        // whoami 只是拿个用户名/权限，**不能让它挡住内容显示**。
+        //
+        // 踩过：原来写成 `Promise.all([whoami, layout]).then(pull)`，服务器关机后
+        // whoami 的请求要等到浏览器自己超时（十几秒）才 reject —— 那段时间里
+        // 图谱、列表、离线提示条全是空的，用户以为离线功能没生效。
+        // 现在 whoami 单独跑、失败就当匿名，pull 立刻开始。
+        api('GET', '/api/knowledge/whoami').then(function (who) {
+            S.me = (who && who.me) || '';
+            S.control = !!(who && who.control);
+            if (!S.control) return;
+            $('tabTrash').style.display = '';
+            // 标签管理入口只对管理员显示；服务端仍会独立校验
+            var btn = document.createElement('button');
+            btn.className = 'topbar-tag-btn';
+            btn.textContent = '标签';
+            btn.style.cssText = 'color:var(--muted);font-size:13px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;background:var(--card);cursor:pointer;font-family:inherit;';
+            btn.onclick = openTagManage;
+            btn.onmouseenter = function () { btn.style.color = 'var(--accent)'; btn.style.borderColor = 'var(--accent)'; };
+            btn.onmouseleave = function () { btn.style.color = 'var(--muted)'; btn.style.borderColor = 'var(--border)'; };
+            $('btnNew').parentNode.insertBefore(btn, $('btnNew'));
+        }).catch(function () { /* 连不上就按匿名渲染，内容照常拉 */ });
+
+        IdbStore.soon(loadLayout(), 250).then(function () {
             return pull(0);
         }).then(function () {
             S.booted = true;
             refreshAll();
             connect();
+            // 图谱铺完再慢慢抓正文：先让画面出来，别让几百条正文把首屏拖住
+            prefetchBodies();
+            // TikZ 编译器（6.2MB）排最后：有 SW 时它是空操作（install 已装好），
+            // 没 SW 时靠它把这些资源塞进 HTTP 缓存，离线才能编译没用过的图
+            prefetchTikzRuntime();
         }).catch(function (e) {
             console.error(e);
-            // 离线且没有本地快照时，说清楚是"没缓存"而不是"服务器坏了"
-            if (!navigator.onLine) {
-                toast('离线，且本地还没有内容缓存；联网打开一次即可离线阅读', true);
+            // 连不上且没有本地快照时，说清楚是"没缓存"而不是"服务器坏了"
+            if (isOffline()) {
+                toast('连不上服务器，且本地还没有内容缓存；联网打开一次即可离线阅读', true);
             } else {
                 toast('加载失败：' + e.message, true);
             }
+            // 即使一条内容都没有，也要把离线提示条画出来 —— 否则用户不知道发生了什么
+            refreshConnectivity().then(refreshOfflineBar);
         });
     }
 
@@ -3125,12 +3595,15 @@
     });
     window.addEventListener('online', function () {
         wakeCheck();
-        refreshOfflineBar();
         // 网络回来就催一次重放：Background Sync 不一定立刻被调度，
         // 主动发消息能让待同步的条目马上发出去
-        if (S.sw && navigator.onLine) flushOutbox();
+        if (S.sw && !isOffline()) flushOutbox();
+        // 探一次真实可达性：网卡通了不等于服务器在
+        refreshConnectivity();
     });
     window.addEventListener('offline', function () {
+        // 网卡断了就不用再探
+        markDown(true);
         refreshOfflineBar();
     });
 
@@ -3160,7 +3633,7 @@
             requestOutboxCount();
             // 每次打开页面都试着重放一次：服务器重启、换网络这类情况不会触发
             // 浏览器的 online 事件（网络本身一直是通的），不主动催就永远卡在队里
-            if (navigator.onLine) flushOutbox();
+            if (!isOffline()) flushOutbox();
         }).catch(function (e) {
             // 注册失败不影响在线使用，只是没有离线能力
             console.warn('[knowledge] Service Worker 注册失败：', e);
@@ -3200,20 +3673,31 @@
      * 离线提示条。
      *
      * 三种情况要显示：① 断网；② 有待同步条目；③ 两者都有。
-     * 断网时明确写出"只能新建"—— 编辑/删除/连线/标签在离线时是直接失败的，
-     * 不提前说清楚，用户会以为是 bug。
+     * 断网时明确写出**能做什么**（看图谱、翻已缓存的正文、本地搜索、新建）
+     * 和**不能做什么**（编辑/删除/连线/标签要等联网）—— 不提前说清楚，
+     * 用户会以为是 bug。
      */
     function refreshOfflineBar() {
         var bar = $('offlineBar');
         if (!bar) return;
-        var off = !navigator.onLine;
+        var off = isOffline();
         var pending = S.outbox > 0;
         if (!off && !pending) { bar.className = ''; return; }
 
         var text = off ? '当前离线' : '有待同步的内容';
-        var hint = off
-            ? '（看的是本地缓存；离线时只能新建，编辑/删除要等联网）'
-            : '';
+        // 提示要说准，别把"没有 SW"许诺成"能开页"。
+        // 有 SW 时断网还能新开这一页（页面壳走缓存）；没有 SW 时**只有已经开着的
+        // 这个标签页**能继续用（刷新一次就没了），能做的事也少一件 —— 正文与图谱
+        // 来自本机 IndexedDB，但页面本身、脚本、字体都得靠已经加载过的那份。
+        var hint;
+        if (off) {
+            hint = S.sw
+                ? '（看图谱、翻已缓存的正文、本地搜索、新建都可用；编辑/删除要等联网）'
+                : '（这台浏览器没用上 Service Worker：当前页面可以继续看图谱与正文，'
+                    + '但刷新或新开标签页就打不开了）';
+        } else {
+            hint = '';
+        }
         if (pending) {
             hint = '· ' + S.outbox + ' 条待同步' + (off ? '' : '，联网后会自动提交');
         }
@@ -3232,6 +3716,19 @@
         flushOutbox();
         setTimeout(function () { self.disabled = false; requestOutboxCount(); }, 1200);
     };
+
+    // 网络恢复后把内容拉回来、把断网期间没存下的正文补上。
+    // 这段和前面那个 `online` 监听分开写是有意的：那个只管提示条与队列重放，
+    // 这个要等 `S.booted`（图谱已经在手）才能有意义地重新 pull。
+    window.addEventListener('online', function () {
+        if (S.booted) {
+            pull(0).then(function () {
+                refreshAll();
+                prefetchBodies();
+                prefetchTikzRuntime();
+            }).catch(function () { });
+        }
+    });
 
     // 主题切换要把图重画一遍：cytoscape 的样式里存的是具体色值，不跟着 CSS 变量走
     if (window.Theme && Theme.onChange) {

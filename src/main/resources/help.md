@@ -311,6 +311,36 @@ control 用户可以临时禁言某人（`/control` 面板的「禁言」卡片�
   编辑/删除/连线/标签断网时直接失败 —— 它们带 `version` 乐观锁，重放一个基于旧版本的修改
   只会拿到 409，让用户以为存上了更糟。队列在 IndexedDB（库 `knowledge-sw`），
   联网后由 Background Sync 或页面的 `online` 事件重放，顶栏下面有提示条显示待同步条数。
+- **离线时能看正文**：点开过才进 SW 缓存不够 —— SW 缓存的是 URL，`node?id=xxx`
+  每条独立，离线点没打开过的条目只剩"加载失败"。所以正文另存一份到本机 IndexedDB
+  （`bodyKey(id)`，30 天，超 20000 字不落盘），联网时按「最近改过」倒序预取前 120 条，
+  每条间隔 120ms。版本比对用 `v.version !== n.version`，不匹配就如实说「还没存到本机」，
+  不拿旧内容充数。列表、图谱、本地搜索在离线时都退化为查本机副本。
+- **没有 Service Worker 时也能离线看**：从 `http://192.168.x.x` 进来时
+  `navigator.serviceWorker` 是 `undefined`，SW 帮不上任何忙。这种情况靠本机 IndexedDB：
+  图谱快照（`knowledge_graph_snapshot`，合并后的整表 + 90 天）与正文都存在本机，
+  服务器断掉后**当前已打开的标签页**照样能看图谱、翻正文、本地搜索。
+  代价是刷新或新开标签页就打不开了（页面壳没地方缓存）—— 提示条会把这句话写清楚，
+  不承诺做不到的事。**页面每 20 秒探一次 `/serverStatus`**：光靠请求失败发现不了
+  "用户开着页面不动、服务器在背后关了"，那种情况下数据还在内存里，看着一切正常。
+- **TikZ 图离线也能画**：`tikzjax/` 共 6.2MB 全部**预装**（不是"用到再缓存"，
+  那只有联网时成立）。三组资源各管一件事，缺哪组坏哪样：
+  `run-tex.js` + `tex.wasm.dat` + `core.dump.dat` + `tex_files/*.dat`（249 个）决定
+  **能不能编译**；`fonts.css` + `fonts/*.woff2`（152 个）决定**图里的字能不能显示**。
+  `run-tex.js` 尤其容易漏 —— TikZJax 把它 fetch 成文本再 `URL.createObjectURL`
+  变成 worker，SW 不接管这个请求离线时 worker 都起不来。
+  字体清单从 `fonts.css` 里解析（不写死文件名），宏包清单是构建期生成的
+  `tex_files/index.json`（资源都打进 jar，运行时枚举不了目录）。
+  408 个文件一次性预装会把连接数打满，所以限并发分批装，单个失败不中断安装。
+- **没有 SW 时的 TikZ**：SW 装不上（`http://192.168.x.x`）时，页面自己在
+  `prefetchTikzRuntime()` 里把同一批资源拉一遍，只为让它们进 HTTP 缓存
+  （`Server.kt` 给 `.dat`/`.woff2` 设了 7 天 `max-age`）。用 IndexedDB 的
+  `knowledge_tikz_cached` 记标记，拉过一次就不再拉；有 SW 时直接跳过——
+  那边 install 已经全装了，再拉等于下载两遍。**为什么要这一步**：TikZ 不是
+  "把文本画成图"，是在浏览器里跑整个 TeX 引擎（wasm 118KB + core.dump 2.6MB
+  + macro 包 249 个 1.4MB + 字形 152 个 1.5MB，合计 6.2MB），正文里那几行
+  `\draw` 只是给编译器的输入。不预拉的话，用户只在线编译过 A 图，离线想编译
+  一张用 `circuitikz` 的 B 图就会因为缺宏包而失败 —— 也就是"部分图片编译失败"。
 - **跳转页（`browser.html`）也有离线支持**，用独立的 `browser-sw.js`（作用域 `/resources/browser`，
   与知识页那个互不覆盖）：它只做页面壳预缓存 + `/canControl` 网络优先，**没有**离线队列
   （那一页没有任何写操作）。`/serverStatus` 刻意不缓存 —— 它是"服务器还活着吗"的探针。

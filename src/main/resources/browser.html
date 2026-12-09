@@ -84,13 +84,6 @@
         }
         #offlineBar button:hover { border-color: var(--accent); }
         #offlineBar button[disabled] { opacity: .5; cursor: default; }
-        /* SW 状态：平时很淡，出问题时才好查 */
-        .sw-state {
-            margin-top: 14px; padding-top: 10px;
-            border-top: 1px solid var(--border);
-            font-size: 11.5px; color: var(--muted);
-            word-break: break-all;
-        }
     </style>
     <script>
         // 站内跳转一律用 /config.js 下发的 SERVER_IP（见 lib/server-url.js），只有协议跟着页面走：
@@ -132,35 +125,22 @@
             return 'serviceWorker' in navigator && window.isSecureContext === true;
         }
 
-        // SW 的真实状态，显示在页面上。离线打不开时这是唯一能自证的信息 ——
-        // 排查"为什么缓存没生效"时先看这里：没装 / 装失败 / 装了但没接管。
-        var swState = '注册中…';
-        var swScope = '';
-
         if (swSupported()) {
             navigator.serviceWorker.register(SW_URL, { scope: SW_SCOPE }).then(function () {
                 return navigator.serviceWorker.ready;
-            }).then(function (reg) {
-                swState = 'ok';
-                swScope = reg.scope;
+            }).then(function () {
                 refreshOffline();
             }).catch(function (e) {
                 // 注册失败不影响在线使用，只是没有离线能力
-                swState = '注册失败：' + (e && e.message ? e.message : e);
                 console.warn('[browser] Service Worker 注册失败：', e);
                 refreshOffline();
             });
 
             // 首次访问时本页还没被 SW 接管（controller 为空），activate 里的
-            // clients.claim() 完成后才补上。不监听这个事件的话，页面会一直显示
-            // "还没被接管"，用户以为要手动刷新。
+            // clients.claim() 完成后才补上；补上后离线判定要重算一次
             navigator.serviceWorker.addEventListener('controllerchange', function () {
                 refreshOffline();
             });
-        } else {
-            swState = window.isSecureContext === false
-                ? '不可用：非安全上下文（需要 https 或 localhost）'
-                : '不可用：浏览器不支持 serviceWorker';
         }
 
         /**
@@ -263,24 +243,6 @@
                     ? '只能打开已缓存的页面（知识页）；其余需要联网'
                     : '只能打开已缓存的页面；知识页还没缓存过，联网打开一次后即可离线';
             }
-
-            // SW 状态：离线排查时先看这一行
-            var st = document.getElementById('swState');
-            if (st) {
-                var line = '离线缓存：' + swState;
-                if (swScope) {
-                    // 只显示作用域的路径部分。**不能用 location.origin 去截**
-                    // （项目约定：站内地址一律不拿 location 拼，见 lib/server-url.js），
-                    // 这里只是展示，用 URL 解析取 pathname 即可。
-                    var scopePath = swScope;
-                    try { scopePath = new URL(swScope).pathname; } catch (e) { }
-                    line += '（作用域 ' + scopePath + '）';
-                }
-                if (swState === 'ok' && navigator.serviceWorker && !navigator.serviceWorker.controller) {
-                    line += ' · 但本页还没被接管，刷新一次即可';
-                }
-                st.textContent = line;
-            }
         }
 
         /** 先按网卡状态立刻画一次，再用探测结果修正 —— 别让页面空等一秒才提示 */
@@ -369,7 +331,6 @@
             <button class="ghost" data-control onclick="location.href = 'https://www.geogebra.org/classic'">geogebra classic</button>
             <button class="ghost" data-control onclick="location.href = 'https://www.geogebra.org/graphing'">geogebra graphing</button>
         </div>
-        <div id="swState" class="sw-state">离线缓存：检测中…</div>
     </div>
 </body>
 </html>

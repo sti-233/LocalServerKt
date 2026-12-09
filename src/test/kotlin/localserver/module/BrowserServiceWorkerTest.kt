@@ -79,12 +79,14 @@ class BrowserServiceWorkerTest {
     }
 
     @Test
-    fun `page shows the service worker state for offline diagnosis`() {
+    fun `page does not advertise its service worker internals to users`() {
         val html = read("browser.html")
-        // 离线打不开时，页面上的这一行是唯一能自证的信息：没装 / 装失败 / 装了但没接管。
-        // 没有它就只能靠猜。
-        assertTrue(html.contains("swState"), "要显示 SW 状态")
-        assertTrue(html.contains("swScope"), "要显示实际作用域")
+        // 用户明确要求把「离线缓存：ok（作用域 …）」那行删掉：那是排查用的内部状态，
+        // 对普通用户没有意义（而且会被当成"页面出问题了"的提示）。
+        // 排查需要时看控制台或 DevTools 的 Application → Service Workers。
+        assertTrue(!html.contains("id=\"swState\""), "不要在页面上显示 SW 状态")
+        assertTrue(!html.contains("sw-state"), "样式也一起删掉")
+        // 但注册与接管逻辑本身要留着 —— 删的只是展示
         assertTrue(html.contains("controllerchange"), "首次访问时本页未被接管，要监听接管事件")
     }
 
