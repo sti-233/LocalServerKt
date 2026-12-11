@@ -1,5 +1,6 @@
 package localserver.utils
 
+import io.ktor.server.routing.RoutingCall
 import localserver.types.User
 import localserver.types.Message
 
@@ -393,6 +394,10 @@ object Util {
 
     fun getUserIp(name: String): String {
         return Util.getUserList().firstOrNull { it.name.equals(name) }?.ip ?: throw Exception("User is null!")
+    }
+    
+    fun inUserList(call: RoutingCall): Boolean {
+        return Util.getUserList().any { it.ip == call.request.local.remoteAddress }
     }
 
     /**

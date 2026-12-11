@@ -118,15 +118,11 @@ object Control {
     }
     
     private fun Route.block() = get("/block") {
-        call.respondText(
-            """
-            遥遥致意，远道而来的客人，
- 
-            「何不尝试，再次开始一场游戏，再次品味其中痛苦，再次为其无情而颤动，再次在内心的地狱徘徊，往返多次，然后你终将会将这游戏玩得更好，也终将学会笑。」
- 
-            不欢迎你的，阿哈
-            """.trimIndent()
-        )
+        if (Util.inUserList(call)) {
+            call.respondText("Server has stopped to serve.")
+        } else {
+            call.respondRedirect("http://mx.j2inter.com/faq")
+        }
     }
 
     private fun Route.myIp() = get("/myIp") {
