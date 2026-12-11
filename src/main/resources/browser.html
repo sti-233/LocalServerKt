@@ -84,7 +84,7 @@
         }
         #offlineBar button:hover { border-color: var(--accent); }
         #offlineBar button[disabled] { opacity: .5; cursor: default; }
-        /* 停服结果条：停完（或停失败）后要说清"你停了它"和"去哪复活" */
+        /* 停服结果条：只在停**失败**时出现（成功时这一页马上就连不上了，没必要再挂东西） */
         #exitResult {
             display: none; margin-bottom: 14px; padding: 8px 12px;
             font-size: 12.5px; border-radius: 8px;
@@ -93,7 +93,6 @@
             color: var(--text);
         }
         #exitResult.on { display: block; }
-        #exitResult a { color: var(--accent); word-break: break-all; }
         /* 停服按钮做成危险色：它不可撤销（只能靠旁路端口复活） */
         button.ghost.danger { color: var(--danger); }
         button.ghost.danger:hover { background: var(--danger-soft); }
@@ -317,39 +316,21 @@
 
         // ===== 完全停止服务 =====
         //
-        // 按钮就在这一页上、**点了就停**，不做二次确认（用户要求）。
+        // 按钮就在这一页上、**点了就停**，不做二次确认，所有用户都能按（用户要求）。
         // 停的是 Ktor 主引擎：80/1145 的监听会真的关闭，之后刷新本页就是
-        // ERR_CONNECTION_REFUSED —— 所以停完必须把复活地址留在页面上，那是唯一还能回来的路。
-        // 复活入口在旁路端口（见 utils/ServerPower.kt），主机名照旧只取 SERVER_IP。
-        function reviveUrl() {
-            var ip = (typeof SERVER_IP !== 'undefined') ? SERVER_IP : '';
-            var port = (typeof SERVER_REVIVE_PORT !== 'undefined') ? SERVER_REVIVE_PORT : 11451;
-            if (!ip) return '';
-            return 'http://' + ip + ':' + port + '/revive?p=114514';
-        }
+        // ERR_CONNECTION_REFUSED —— 这一页自己也跟着打不开了，所以停完不再往页面上挂复活链接，
+        // 只把按钮改成「已停止」。复活入口在旁路端口上（见 utils/ServerPower.kt）。
 
         /**
-         * 停完（或停失败）后把结果顶到页面上。
+         * 停失败时把原因顶到页面上。
          *
-         * 不复用离线提示条：那条是"探测到连不上"的状态指示，而这里要说的是
-         * "是你自己把它停了"以及去哪复活 —— 两者混在一起会让人以为是故障。
+         * 只在**失败**时才显示：成功时页面马上就失联了，多说一句都是多余的；
+         * 而失败（典型是旁路端口 11451 被占、服务器回 503）必须让人看见为什么没停成。
          */
-        function showExitResult(title, url) {
+        function showExitError(text) {
             var box = document.getElementById('exitResult');
             if (!box) return;
-            box.textContent = '';
-            var head = document.createElement('div');
-            head.textContent = title;
-            box.appendChild(head);
-            if (url) {
-                var line = document.createElement('div');
-                line.style.marginTop = '6px';
-                var a = document.createElement('a');
-                a.href = url;
-                a.textContent = url;
-                line.appendChild(a);
-                box.appendChild(line);
-            }
+            box.textContent = text;
             box.className = 'on';
         }
 
@@ -362,8 +343,6 @@
                 btn.textContent = '停止中…';
             }
 
-            // 先记下复活地址：成功之后主端口就没了，再想去拼就得靠已经加载好的 config.js
-            var url = reviveUrl();
             fetch('/completelyExit', { cache: 'no-store' })
                 .then(function (r) {
                     return r.text().then(function (t) { return { ok: r.ok, status: r.status, text: (t || '').trim() }; });
@@ -372,7 +351,7 @@
                     if (!res.ok) {
                         // 503 = 旁路端口没起来，服务器**拒绝**停（否则再也回不来）。
                         // 把服务器给的原因原样显示，别自己编一套。
-                        showExitResult(res.text || ('停止失败：HTTP 状态 ' + (res.status || '?')));
+                        showExitError(res.text || ('停止失败：HTTP 状态 ' + (res.status || '?')));
                         if (btn) {
                             btn.removeAttribute('data-busy');
                             btn.disabled = false;
@@ -381,12 +360,10 @@
                         return;
                     }
                     markStopped(btn);
-                    showExitResult('服务已完全停止。用下面的地址复活：', url);
                 })
                 .catch(function () {
                     // 响应还没读完连接就断了 = 引擎已经停掉，这是预期的成功结果，不是失败
                     markStopped(btn);
-                    showExitResult('服务已完全停止。用下面的地址复活：', url);
                 });
         }
 
@@ -444,15 +421,17 @@
             <button class="ghost" data-control onclick="location.href = ServerUrl.url('/file')">file</button>
         </div>
         <div class="links">
-            <!-- 完全停服：点了就停，不询问（复活入口在旁路端口，停完地址会留在页面顶部）。
-                 放在这一排的最前面：.links 是横向滚动的，排到最右边会被挤出可视区。 -->
-            <button class="ghost danger" id="exitBtn" data-control onclick="exitServer()">完全停止</button>
             <button class="ghost" onclick="location.href = 'http://192.168.125.1'">ap</button>
             <button class="ghost" data-control onclick="location.href = ServerUrl.url('/vnc')">vnc</button>
             <button class="ghost" data-control onclick="location.href = ServerUrl.url('/help')">help</button>
             <button class="ghost" data-control onclick="location.href = 'https://cn.bing.com'">bing</button>
             <button class="ghost" data-control onclick="location.href = 'https://www.geogebra.org/classic'">geogebra classic</button>
             <button class="ghost" data-control onclick="location.href = 'https://www.geogebra.org/graphing'">geogebra graphing</button>
+        </div>
+        <div class="links">
+            <!-- 完全停服：单独一行，点了就停、不询问，所有用户都能用（不带 data-control）。
+                 停完主端口就没了，所以这一页之后也打不开 —— 复活入口在旁路端口，见 utils/ServerPower.kt。 -->
+            <button class="ghost danger" id="exitBtn" onclick="exitServer()">完全停止</button>
         </div>
     </div>
 </body>

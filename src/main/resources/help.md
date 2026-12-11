@@ -113,7 +113,7 @@ control 用户可以临时禁言某人（`/control` 面板的「禁言」卡片�
 | `/log` | — | 最近日志文本 |
 | `/userList` | — | 用户列表 JSON |
 | `/start`、`/exit` | control | 切换 `Control.state`（只影响 auth 放行逻辑，不停服）；`/exit` 后普通用户的页面每 20 秒轮询 `/serverStatus`，看到关服就自动跳到 `/block`，control 用户不受影响 |
-| `/completelyExit` | control | **真的停服**：关掉 80 与 HTTPS 端口的监听（`Control.state` 只拦普通用户，这个连 control 一起停），客户端拿到 `ERR_CONNECTION_REFUSED`。复活入口只剩旁路端口 `http://<本机IP>:11451/revive` |
+| `/completelyExit` | — | **真的停服**：关掉 80 与 HTTPS 端口的监听（`Control.state` 只拦普通用户，这个连 control 一起停），客户端拿到 `ERR_CONNECTION_REFUSED`。**免鉴权**：跳转页上的「完全停止」按钮对所有用户开放，挂 control 的话普通用户点一下只会撞上登录框。复活入口只剩旁路端口 `http://<本机IP>:11451/revive` |
 | `/revive` | 地址/口令 | 在**旁路端口 11451** 上（不在 80/1145），把完全停掉的主服务重新拉起。只认 control 白名单 IP 或 `?p=114514`；主服务在跑时回"本来就在运行" |
 | `/status` | — | 旁路端口上的电源状态：`running` / `stopping` / `down`（`/revive` 的同门诊断口） |
 | `/serverStatus` | — | 服务器开关状态 `{"up":true\|false}`（`no-store`，永远可达）。全站页面靠它感知 `/exit`，control 用户恒回 `true`（否则会被自己踢出控制面板）。**注意它探不到 `/completelyExit`** —— 那时整个端口都没了，只能用旁路端口的 `/status` |
@@ -352,11 +352,12 @@ control 用户可以临时禁言某人（`/control` 面板的「禁言」卡片�
   所以额外探一次 `/serverStatus`（2.5 秒超时 + 手动「重试」）。连不上时没有缓存的按钮置灰，
   知识页按钮改指 `/resources/knowledge.html`（`/knowledge` 是服务端重定向路由，离线到不了），
   并且只有在 knowledge-sw 确实装过之后才允许点（用 `getRegistrations()` 逐个比作用域）。
-- **跳转页第三排有「完全停止」按钮**（仅 control 可见）：点了**直接停服，不弹二次确认**。
-  停的是主引擎，80/1145 会真的不再监听，刷新本页就是 `ERR_CONNECTION_REFUSED`；
-  所以按钮按下后页面顶部会留下复活地址（`http://<IP>:11451/revive?p=114514`），那是唯一
-  还能回来的路。服务器若因旁路端口没起来而**拒绝**停服（HTTP 503），那段原因会原样显示在
-  同一位置，按钮也会恢复成可点 —— 不要自己另编一套文案。
+- **跳转页最后一排有「完全停止」按钮**（ap 那一行的下一行，独占一行，**所有用户**可见）：
+  点了**直接停服，不弹二次确认**。停的是主引擎，80/1145 会真的不再监听，刷新本页就是
+  `ERR_CONNECTION_REFUSED` —— 这一页自己也跟着打不开，所以停完**不往页面上挂复活链接**，
+  只把按钮改成「已停止」。复活入口只有旁路端口那一个：`http://<IP>:11451/revive?p=114514`
+  （固定地址，记不住就存到手机里）。服务器若因旁路端口没起来而**拒绝**停服（HTTP 503），
+  那段原因会原样显示在页面顶部，按钮恢复成可点 —— 不要自己另编文案。
 
 ## Network（网络代理）
 | 端点 | 鉴权 | 用法 |

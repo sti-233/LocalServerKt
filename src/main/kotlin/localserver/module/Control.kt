@@ -53,6 +53,7 @@ object Control {
     fun Route.controlRoute() {
         log()
         control()
+        completelyExit()
         user()
         link()
         userList()
@@ -65,6 +66,36 @@ object Control {
         status()
         report()
         mute()
+    }
+
+    /**
+     * 完全停服：不是把 `Control.state` 置 false（那只是拦住普通用户的鉴权层），
+     * 而是**真的把 Ktor 引擎停掉** —— 80 与 1145 的监听套接字一起关闭，浏览器拿到
+     * `ERR_CONNECTION_REFUSED`，control 用户也进不来。
+     *
+     * **免鉴权**：跳转页（browser.html）上的「完全停止」按钮对所有用户开放（用户要求），
+     * 挂 `authenticate("control")` 的话普通用户点一下只会撞上用户名密码弹窗。
+     * 代价是任何能进到本服务的人都能停服 —— 这是有意接受的。
+     *
+     * 复活入口在旁路端口上：`http://<本机IP>:${Ports.revive()}/revive`（见 [ServerPower]）。
+     * 旁路端口没起来时拒绝执行，免得按一下就再也回不来（这个保护不是鉴权，别删）。
+     */
+    private fun Route.completelyExit() = get("/completelyExit") {
+        if (!ServerPower.reviveAvailable) {
+            return@get call.respondText(
+                status = HttpStatusCode.ServiceUnavailable,
+                text = "拒绝完全停服：旁路端口 ${Ports.revive()} 没起来，" +
+                    "停了就没人能复活了。检查该端口是否被占用，详见 logs.txt。"
+            )
+        }
+        if (!ServerPower.shutdown()) {
+            return@get call.respondText("服务器已经在停止或已完全停止")
+        }
+        // 响应必须比引擎先走完：shutdown() 只起线程，真正 stop 在 stopDelayMs 之后
+        call.respondText(
+            "服务器将完全停止（${Ports.http()}/${Tls.port()} 端口会关闭，客户端会看到连接被拒绝）。\n" +
+                "恢复：http://${serverIp}:${Ports.revive()}/revive"
+        )
     }
 
     /**
@@ -329,31 +360,6 @@ object Control {
             }
         }
 
-        /**
-         * 完全停服：不是把 `Control.state` 置 false（那只是拦住普通用户的鉴权层），
-         * 而是**真的把 Ktor 引擎停掉** —— 80 与 1145 的监听套接字一起关闭，浏览器拿到
-         * `ERR_CONNECTION_REFUSED`，control 用户也进不来。
-         *
-         * 复活入口在旁路端口上：`http://<本机IP>:${Ports.revive()}/revive`（见 [ServerPower]）。
-         * 旁路端口没起来时拒绝执行，免得按一下就再也回不来。
-         */
-        get("/completelyExit") {
-            if (!ServerPower.reviveAvailable) {
-                return@get call.respondText(
-                    status = HttpStatusCode.ServiceUnavailable,
-                    text = "拒绝完全停服：旁路端口 ${Ports.revive()} 没起来，" +
-                        "停了就没人能复活了。检查该端口是否被占用，详见 logs.txt。"
-                )
-            }
-            if (!ServerPower.shutdown()) {
-                return@get call.respondText("服务器已经在停止或已完全停止")
-            }
-            // 响应必须比引擎先走完：shutdown() 只起线程，真正 stop 在 stopDelayMs 之后
-            call.respondText(
-                "服务器将完全停止（${Ports.http()}/${Tls.port()} 端口会关闭，客户端会看到连接被拒绝）。\n" +
-                    "恢复：http://${serverIp}:${Ports.revive()}/revive"
-            )
-        }
 
         // 主端口上的 /revive 只给指路：完全停服后这个端口根本不存在，
         // 真正的复活入口在旁路端口（见 ServerPower.reviveRoute）。有人把地址记成
